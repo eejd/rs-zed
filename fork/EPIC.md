@@ -40,21 +40,21 @@ lazy loading of already-installed wasm extensions. If lazy wasm instantiation wa
 
 ## 4. Workstreams
 
-Each workstream is one GitHub issue (links added after filing) and one branch. `U` = upstream-submittable, `L` = local-only.
+Each workstream is one GitHub issue (`eejd/rs-zed`; epic #1, decisions #13) and one branch. `U` = upstream-submittable, `L` = local-only.
 
 | ID | Workstream | Branch | Class | Depends on | Risk |
 |---|---|---|---|---|---|
-| WS0 | Fork infrastructure: mirror rule, sync script, rerere, Actions policy, issue/label set | `fork/meta` | L | none | low |
-| WS1 | Decouple defaults (telemetry off, auto-update off, server URL inert, no startup extension fetch, no sign-in UI) | `fork/decouple` | L | WS0 | low |
-| WS2 | Telemetry: explicit-endpoint sink, optional OTLP sink | `feat/telemetry-sink` | U (sink), L (OTLP defaults) | WS1 | medium |
-| WS3 | Compile out collab (`collab` cargo feature) | `fork/no-collab` | U-candidate | WS1 | medium-high (touches `zed`, `title_bar`, `file_finder`) |
-| WS3x | **Exploration (future):** alternative collab backends | issue only | n/a | WS3 | n/a |
-| WS4 | Extension registry access on request only | `feat/extension-on-request` | U | WS1 | low |
-| WS5 | Multiple extension registries, compatibility filtering, source tracking | `feat/extension-registries` | L (U-candidate pieces) | WS4 | medium |
-| WS6 | Bundled `remote_server`, no network download, version handshake | `feat/remote-server-bundled` | L | WS1 | medium |
-| WS7 | Identity and packaging: target branches, MacPorts port, vendor tarball, update-explanation | `target/dev`, `target/macports` | L | O1, WS1-6 | medium |
-| WS8 | AI local-first: default model fallback, cloud-provider hiding, upsell removal, BYO/local provider verification | `fork/ai-local-first` | L | WS1 | medium |
-| WS9 | Science/data-analysis feature epic (scoping only here) | `feat/*` | per feature | WS7 | n/a |
+| WS0 (#2) | Fork infrastructure: mirror rule, sync script, rerere, Actions policy, issue/label set | `fork/meta` | L | none | low |
+| WS1 (#3) | Decouple defaults (telemetry off, auto-update off, server URL inert, no startup extension fetch, no sign-in UI) | `fork/decouple` | L | WS0 | low |
+| WS2 (#4) | Telemetry: explicit-endpoint sink, optional OTLP sink | `feat/telemetry-sink` | U (sink), L (OTLP defaults) | WS1 | medium |
+| WS3 (#5) | Compile out collab (`collab` cargo feature) | `fork/no-collab` | U-candidate | WS1 | medium-high (touches `zed`, `title_bar`, `file_finder`) |
+| WS3x (#6) | **Exploration (future):** alternative collab backends | issue only | n/a | WS3 | n/a |
+| WS4 (#7) | Extension registry access on request only | `feat/extension-on-request` | U | WS1 | low |
+| WS5 (#8) | Multiple extension registries, compatibility filtering, source tracking | `feat/extension-registries` | L (U-candidate pieces) | WS4 | medium |
+| WS6 (#9) | Bundled `remote_server`, no network download, version handshake | `feat/remote-server-bundled` | L | WS1 | medium |
+| WS7 (#10) | Identity and packaging: target branches, MacPorts port, vendor tarball, update-explanation | `target/dev`, `target/macports` | L | O1, WS1-6 | medium |
+| WS8 (#11) | AI local-first: default model fallback, cloud-provider hiding, upsell removal, BYO/local provider verification | `fork/ai-local-first` | L | WS1 | medium |
+| WS9 (#12) | Science/data-analysis feature epic (scoping only here) | `feat/*` | per feature | WS7 | n/a |
 
 Critical path: WS0 -> WS1 -> (WS3, WS4->WS5, WS6, WS8 in parallel) -> WS7. WS2 and WS9 are off the critical path.
 

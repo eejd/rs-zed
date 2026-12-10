@@ -135,6 +135,7 @@ Plan:
 - New action `zed: check extension updates` (command palette + button on the extensions page) calling the existing `ExtensionStore::check_for_updates`; manual installs unchanged.
 - Offline behavior: failed registry fetch shows an inline error on the page, no retries or toasts at startup.
 - Tests: with `check_on_startup=false`, a mock HTTP client records zero requests after `ExtensionStore::new` + index load; with true, existing behavior.
+- **Offline baseline:** upstream auto-installs `html` because HTML language support is an extension. `extensions/html`, `glsl`, `proto`, `workflows` are in this repo. Build the ones we want from source (`extension_cli package`, target `wasm32-wasip2`, already in `rust-toolchain.toml`), ship them in the install, and install them from the bundle on first run with origin `bundled`. This removes the last reason to contact a registry for basic language support. Consequence of D-05 until this lands: HTML files have no highlighting.
 
 ### 6.3 WS5 `feat/extension-registries` (L, U-candidate pieces)
 **Settings (user scope only):**
