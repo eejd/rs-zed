@@ -1,0 +1,9 @@
+# Fork branch registry. Order = target merge order (keeps git rerere replays stable).
+# columns: branch  class(U=upstream-submittable,L=local-only)  targets(comma list: dev,macports)
+fork/decouple              L  dev,macports
+fork/no-collab             U  dev,macports
+feat/telemetry-sink        U  dev
+feat/extension-on-request  U  dev,macports
+feat/extension-registries  L  dev,macports
+feat/remote-server-bundled L  dev,macports
+fork/ai-local-first        L  dev,macports

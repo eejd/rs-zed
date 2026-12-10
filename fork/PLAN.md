@@ -1,0 +1,235 @@
+# PLAN: decoupled soft-fork of Zed
+
+Companion to [EPIC.md](EPIC.md). Line numbers refer to upstream `f556ceff86`; re-verify with `rg` after each sync.
+`[INFERENCE]` marks anything not confirmed in source.
+
+## 1. Rules for every change (the "seam rules")
+
+1. **Seam, not scatter.** Prefer in this order: settings default (`assets/settings/default.json`) > build-time env (`option_env!`/`ZED_*`) > cargo feature > single-site code hook > multi-site edit. A multi-site edit needs a written reason in the PR.
+2. **New code goes in new files or new crates.** Edits to existing upstream files are hooks of a few lines that call into fork code. New crate names must not collide with upstream: check `git ls-tree -r --name-only upstream/main crates/ | rg '^crates/<name>/'`.
+3. **Never edit generated/pinned compatibility surfaces**: existing `crates/extension_api/wit/since_v*`, `SchemaVersion::CURRENT`, `wasm_api_version_range` bounds, `proto` message numbers (see section 6).
+4. **Classify every branch** `U` (upstream-submittable: generic, off-by-default or additive, no fork naming) or `L` (local-only). `U` branches are based on `main` and carry no fork identity.
+5. **Defaults off, code retained.** Disabled features stay compiled (telemetry) or feature-gated (collab) so the diff to upstream stays small and the capability is recoverable.
+6. **No project-settings escalation.** Anything that adds executable code sources (extension registries, remote server locations) is read from *user* settings only, never from `.zed/settings.json` in a repository.
+7. **Every branch has a verification line** (test or capture) recorded in its issue before merge to a target.
+
+## 2. Branch model
+
+```mermaid
+flowchart LR
+  UP[upstream/main] -->|ff only| M[main: pure mirror]
+  M --> META[fork/meta: docs, sync script, CI policy]
+  M --> DEC[fork/decouple: defaults]
+  M --> NC[fork/no-collab]
+  M --> AI[fork/ai-local-first]
+  M --> E1[feat/extension-on-request]
+  E1 --> E2[feat/extension-registries]
+  M --> TS[feat/telemetry-sink]
+  M --> RS[feat/remote-server-bundled]
+  DEC --> TD[target/dev = main + all]
+  NC --> TD
+  AI --> TD
+  E2 --> TD
+  TS --> TD
+  RS --> TD
+  TAG[upstream stable tag] --> TM[target/macports = tag + selected + identity]
+  DEC --> TM
+  NC --> TM
+  AI --> TM
+  E2 --> TM
+  RS --> TM
+  TM -->|tag v&lt;rel&gt;-local&lt;NN&gt;| PORT[MacPorts port]
+```
+
+| Branch | Base | Content | Rebase policy |
+|---|---|---|---|
+| `main` | `upstream/main` | nothing of ours; `git merge --ff-only upstream/main` only | never receives fork commits |
+| `fork/meta` | `main` | `fork/` docs, `script/fork-sync`, CI policy files | rebased, never merged into targets |
+| `fork/decouple` | `main` | WS1 defaults | rebased on each sync |
+| `fork/no-collab`, `fork/ai-local-first`, `feat/*` | `main` (stack explicitly where dependent) | one proposable unit each | rebased on each sync |
+| `target/dev` | `main` | `merge --no-ff` of every fork/feat branch in a fixed order | **rebuilt**, not rebased, with rerere |
+| `target/macports` | latest stable tag | same set minus experiments, plus identity commit | **rebuilt** at each stable tag |
+
+Merge order for targets (fixed so rerere replays): `fork/decouple`, `fork/no-collab`, `feat/telemetry-sink`,
+`feat/extension-on-request`, `feat/extension-registries`, `feat/remote-server-bundled`, `fork/ai-local-first`, then `feat/*` science features, then identity.
+
+Diff budgets (enforced in review, measured with `git diff main..<branch> --stat`):
+
+| Branch | Budget |
+|---|---|
+| `fork/decouple` | `assets/settings/default.json` + `crates/settings_content` only if a default needs a new field; <= 6 files |
+| `feat/extension-on-request` | <= 4 files |
+| `feat/telemetry-sink` | `client/src/telemetry.rs` hook + new crate |
+| `fork/no-collab` | `zed`, `title_bar`, `file_finder`, `git_ui`, Cargo manifests; <= 15 files |
+| `feat/remote-server-bundled` | `remote/src/transport*.rs` hooks + new module |
+
+## 3. WS1 `fork/decouple`: patch stack (defaults only, no Rust)
+
+All in `assets/settings/default.json`. Each is its own commit with the current line numbers.
+
+| Patch | Key | From -> To | Effect | Line (f556ceff86) |
+|---|---|---|---|---|
+| D-01 | `telemetry.diagnostics`, `telemetry.metrics` | `true` -> `false` | events dropped at `Telemetry::report_event` (`client/src/telemetry.rs:578`); crash upload skipped | 1749-1751 |
+| D-02 | `server_url` | `https://zed.dev` -> `http://127.0.0.1:1` | all derived URLs (`api.`/`cloud.zed.dev`) become loopback; connection refused instantly. `ZED_SERVER_URL` still overrides for dev | 2944 |
+| D-03 | `auto_update` | `true` -> `false` | `AutoUpdater` polling stays off (`auto_update.rs:289`); package builds additionally set `ZED_UPDATE_EXPLANATION` | 1762 |
+| D-05 | `auto_install_extensions` | `{ "html": true }` -> `{}` | nothing installed from the registry at startup | 2417 |
+| D-05b | `suggest_extensions` | `true` -> `false` | no extension suggestions | 2421 |
+| D-07 | `title_bar.show_sign_in`, `title_bar.show_onboarding_banner` | `true` -> `false` | no Sign In button or banner | 645, 639 |
+
+Not in WS1 (needs code or test work, tracked in WS8): `agent.default_model` (`agent_settings.rs:794` does `agent.default_model.unwrap()`, so the key cannot simply be removed) and `edit_predictions.provider: "zed"` (default.json:1987).
+
+Caveat to verify with a test run after the change: tests that read default settings (`extensions_ui` suggestion tests use `auto_install_extensions` at `extension_suggestions.rs:212,807`; `client` tests).
+
+Expected result: no listed feature opens a socket to a zed-owned host with no credentials. Residual (documented, intentional): language-server and Node downloads from their upstream hosts (rust-analyzer, clangd, golang, astral, nodejs.org, GitHub) and the ACP agent registry (`cdn.agentclientprotocol.com`, `project/src/agent_registry_store.rs:20`); both are not Zed-owned and tracked under WS8/WS7 as "user-visible network inventory".
+
+## 4. WS3 `fork/no-collab`
+
+Rationale: collab is inert without sign-in, but removal cuts build time and, importantly for packaging, removes the
+`livekit` -> `libwebrtc`/`webrtc-sys` chain whose build script **downloads a prebuilt libwebrtc zip from GitHub**
+(`webrtc-sys-build` `download_url`, override `LK_CUSTOM_WEBRTC`; confirmed in its source) and, most likely, the `scap` screen-capture
+fork (`livekit_client` enables `gpui/screen-capture`; other enablers not checked).
+
+Approach: cargo feature `collab`, upstream-friendly, mirroring the existing `git_ui` precedent (`git_ui/Cargo.toml:18` `call = ["dep:call"]`, gated at `git_ui/src/git_panel.rs:5613-5660,10207-10221`).
+
+| Crate | Change |
+|---|---|
+| `zed` | feature `collab` = `["dep:call","dep:channel","dep:collab_ui","git_ui/call", ...]`; `#[cfg(feature = "collab")]` on `main.rs:23,738,761,763`, `main.rs:1791,1811` (`zed://channel` handlers), `zed.rs:781,1329-1332,6594-6600`, `zed/app_menus.rs:1,collab_panel` |
+| `title_bar` | feature `collab` gates `pub mod collab` and the `ActiveCall` uses at `title_bar.rs:28,481,1139-1160,1665` |
+| `file_finder` | `ChannelStore::try_global` is already optional (`file_finder.rs:1076`); gate the import/field |
+| `workspace` | no change: it already reaches calls through traits (`workspace.rs:9695-9705` `CallHandler`) |
+| root `Cargo.toml` | no change to members; `crates/collab` (server) stays a member, never built by `-p zed` |
+
+Targets build with the feature off. Default stays on in the branch so upstream-shaped CI keeps compiling both ways; the fork adds a CI/script check of `cargo check -p zed --no-default-features` [INFERENCE: zed has no `default` list today, so "off" may be the literal default; confirm when cutting the branch].
+
+Verification: `cargo tree -p zed -i livekit` returns nothing in target builds; `cargo check -p zed` and `cargo test -p title_bar -p file_finder -p git_ui` pass; app starts and title bar renders without collab.
+
+### WS3x exploration issue: alternative collab backends (future, no code)
+Deliverable: design note. Known facts to start from (AUDIT.md section 8):
+- client path: sign-in at `zed.dev` -> credentials -> `GET {server_url}/rpc` expecting 3xx `Location` -> websocket to collab (`client/src/client.rs:1271-1311`); `ZED_RPC_URL`, `ZED_IMPERSONATE`, `ZED_ADMIN_API_TOKEN` exist for dev.
+- `crates/collab` (GPL, Postgres/S3/Kinesis/LiveKit) authenticates every request against Cloud `GET /client/users/me` (`collab/src/auth.rs:57`) and uses `/internal/users/*` lookups (`services/user_service.rs:103-161`); Cloud URL is hardcoded to `cloud.zed.dev` unless `zed_environment == "development"` (`collab/src/lib.rs:144-148`).
+- Options to evaluate: (a) self-host `crates/collab` plus a minimal Cloud-compatible auth service (users/me, llm_tokens, internal lookups, `/rpc` redirect, sign-in page); (b) replace transport with SSH-tunnelled `remote_server` sessions (reuses WS6; shared projects as remote-hosted projects); (c) third-party CRDT/presence backends; (d) self-hosted LiveKit for audio only.
+- Questions: identity provider (OIDC), data residency, whether science use cases need shared kernels/notebooks more than shared editing.
+
+## 5. WS2 telemetry: keep the code, change the sink
+
+Facts: 190 `telemetry::event!` sites enqueue through `telemetry::send_event` (no-op if queue uninitialised, `telemetry/src/telemetry.rs:58-62`);
+`Telemetry::report_event` drops when `metrics` false (`client/src/telemetry.rs:578`); flush POSTs `/telemetry/events` to `build_zed_api_url` (`:659`) every 5 minutes (`:588-593`) and once at startup (`zed/src/main.rs:834`); crash handler installs only if `ZED_MINIDUMP_ENDPOINT` is set at build/run time and channel != dev (`:93-103`); remote server forwards its events to the client (`remote_server/src/server.rs:432-442`).
+
+Plan:
+1. **T-1 (`feat/telemetry-sink`, U):** introduce `trait TelemetrySink { fn send(&self, EventRequestBody) }` with the current HTTP behavior as `ZedHttpSink`, constructed **only if** `telemetry.endpoint` (new optional setting, default `null`) is set. With no endpoint, `flush_events_inner` clears the queue and returns (hook at `telemetry.rs:667-675`). Net: even if a user flips `metrics` to true, nothing is sent anywhere by default. Add a unit test: queue non-empty + no endpoint -> no HTTP request.
+2. **T-2 (new crate `telemetry_otlp`, L):** `FlexibleEvent` -> OTLP/HTTP logs (`/v1/logs`, protobuf or JSON) with configurable endpoint, headers, and an `include_ids` switch (default false: strip `system_id`, `installation_id`, `metrics_id`, `is_staff`). Settings under `telemetry.otlp.*`. Target: a local OpenTelemetry Collector. Open question: also emit traces/metrics (frame times, hang buckets: `hang_telemetry`, `input_latency_ui`) rather than only log-shaped events.
+3. **T-3 (later):** point minidump upload (`ZED_MINIDUMP_ENDPOINT`, `zed/src/reliability.rs`) at a self-hosted Sentry-compatible endpoint; do not set the env in package builds by default.
+4. Package builds never set `ZED_MINIDUMP_ENDPOINT` or `ZED_CLIENT_CHECKSUM_SEED`.
+
+## 6. WS4/WS5 extensions: on request, many registries, compatibility-first
+
+### 6.1 Today (verified)
+- `ExtensionStore` startup (`extension_host.rs:461-468`): after the first index load it runs `auto_install_extensions` and `check_for_updates`; both hit the registry.
+- Registry access is four call sites, all through `http_client.build_zed_api_url(...)`: `fetch_extensions` -> `GET /extensions` (`:660-684`), `fetch_extensions_with_update_available` -> `GET /extensions/updates` (`:686-724`), `fetch_extension_versions` -> `GET /extensions/{id}` (`:733-739`), and downloads `GET /extensions/{id}/download` and `/{id}/{version}/download` (`:977-1030`). `fetch_extensions_from_api` (`:812-846`) filters `SUPPRESSED_EXTENSIONS` (extensions now built into Zed; `:108`).
+- Compatibility is enforced by query params `min/max_schema_version`, `min/max_wasm_api_version` (`schema_version_range`, `wasm_api_version_range`, `wasm_host/wit.rs:59-69`) and a client-side `is_version_compatible` (`extension_host.rs:134`). Channel matters: `Dev`/`Nightly` allow `latest::MAX_VERSION` (since_v0_8_0), `Stable`/`Preview` cap at `since_v0_6_0::MAX_VERSION` (`wit.rs:63-66`).
+- The extensions page fetches when opened (`extensions_ui.rs:477,904,954`): this is already "on request".
+- `ExtensionIndexEntry { manifest, dev }` (`:283`) is the persisted install record.
+
+### 6.2 WS4 `feat/extension-on-request` (U)
+- New setting `extension.check_on_startup` (bool). Default `true` upstream-compatible in code, `false` in the fork via `default.json` (a WS1 line). When false: skip `auto_install_extensions` and `check_for_updates` at `extension_host.rs:462-468`.
+- New action `zed: check extension updates` (command palette + button on the extensions page) calling the existing `ExtensionStore::check_for_updates`; manual installs unchanged.
+- Offline behavior: failed registry fetch shows an inline error on the page, no retries or toasts at startup.
+- Tests: with `check_on_startup=false`, a mock HTTP client records zero requests after `ExtensionStore::new` + index load; with true, existing behavior.
+
+### 6.3 WS5 `feat/extension-registries` (L, U-candidate pieces)
+**Settings (user scope only):**
+```jsonc
+"extension": {
+  "registries": [
+    { "id": "upstream",  "kind": "zed_api",      "url": "https://api.zed.dev", "enabled": true,  "priority": 10 },
+    { "id": "mirror",    "kind": "static_index", "url": "https://example.org/ext/index.json", "enabled": true, "priority": 20 },
+    { "id": "ours",      "kind": "zed_api",      "url": "https://ext.example.org", "enabled": true, "priority": 30 }
+  ]
+}
+```
+Default list is empty (O2 may add entries). URLs must be `https` (or loopback for development). A registry is executable-code supply chain: never from project settings.
+
+**Core:** a registry abstraction replacing the four `build_zed_api_url` call sites:
+```
+trait ExtensionRegistry { id; list(query, ranges); updates(ids, ranges); versions(id); download_url(id, version|latest, ranges) }
+ZedApiRegistry { base_url }      // exact current request/response shapes; base_url used verbatim for non-zed.dev hosts
+StaticIndexRegistry { index_url } // one JSON index (ExtensionMetadata[] + per-version tarball URL + sha256); client-side filtering with is_version_compatible
+```
+- `ExtensionStore` holds `Vec<Arc<dyn ExtensionRegistry>>` built from settings; fan-out `list` merges by id, higher priority wins, UI shows the source registry on each card.
+- Persist the origin: `ExtensionIndexEntry.registry: Option<Arc<str>>` (`#[serde(default)]`, backward compatible with existing `index.json`). Updates are queried **only from the registry the extension was installed from**; no silent cross-registry takeover.
+- Download integrity: static index entries carry `sha256`; verified before extraction. `ZedApiRegistry` unchanged (no checksum in the protocol).
+- Capability grants unchanged (`granted_extension_capabilities`); show the registry origin where capability grants are displayed [INFERENCE: UI location to find].
+- `SUPPRESSED_EXTENSIONS` applies to all registries.
+
+**Using existing upstream extensions "when compatible":**
+1. Compatibility is a function of (schema version, wasm API range) only. Keep both identical to upstream (section 6.4) and the same filters apply to every registry, so any registry serving upstream-built artifacts works.
+2. Live: enable a `zed_api` registry pointing at the upstream API (explicit, user-opt-in; this is the only configuration that contacts zed-owned hosts).
+3. Mirror: `extension_cli` (`crates/extension_cli`, `package` command) already builds/packages one extension to a tarball; extend with `registry build` that reads upstream's `zed-industries/extensions` (`extensions.toml`, submodules) plus our own list, emits `index.json` + tarballs, filtered by our API range, hosted on any static host (GitHub Pages/Releases). Scheduled with the weekly sync. [INFERENCE: layout of `zed-industries/extensions` not fetched in this pass; verify before implementing.]
+4. Our own extensions (science languages/tools) live in the same static or API registry, sharing the same trust and compatibility rules.
+
+**Tests:** merge/priority; origin persistence round trip with an old-format `index.json`; update only from origin; incompatible entries filtered; sha256 mismatch rejected; registry from project settings ignored.
+
+### 6.4 Compatibility invariants (apply to every branch)
+- Do not bump `SchemaVersion::CURRENT` and do not edit `crates/extension_api/wit/since_v*`. If a fork-only host API is ever needed (science features exposed to extensions), add it as a new WIT version only after confirming upstream has not claimed the number, and gate it per-extension (`wasm_api_version` in the manifest) so older extensions are unaffected.
+- A check script `script/fork-check-ext-compat` (to be written in WS5) asserts the range endpoints equal upstream's after every sync (greps `schema_version_range`/`wasm_api_version_range` and the `since_v*` directory listing against `upstream/main`).
+- Channel choice is part of compatibility: `target/macports` on `stable` tracks upstream's stable API cap (`since_v0_6_0`); `target/dev` tracks `latest` (`since_v0_8_0`). Pick the channel string deliberately in WS7 (it also controls `poll_for_updates` and docs URLs).
+
+## 7. WS6 `feat/remote-server-bundled`
+
+### 7.1 Today (verified)
+- Source is in tree: `crates/remote_server`, built as `remote-server` (`script/bundle-mac:117,394`, `script/bundle-linux:137,254`).
+- `SshRemoteConnection::ensure_server_binary` (`remote/src/transport/ssh.rs:1018-1146`; same shape in `wsl.rs`, `docker.rs`): file name `zed-remote-server-{channel}-{version}` (version `build` for `dev`); reuse if `... version` runs on the host (`server_binary_responded`); else (debug or `build-remote-server-binary` feature) build/copy via `build_remote_server_from_source` (`transport.rs:262`, `ZED_COPY_REMOTE_SERVER`, `ZED_BUILD_REMOTE_SERVER`); else download from `cloud.zed.dev` (`AutoUpdater::get_remote_server_release_url` / `download_remote_server_release`, `auto_update.rs:655-730`) either on the remote host or locally then upload.
+- Upload/extract already handle an **uncompressed** local binary (`extract_server_binary_posix` takes the non-`.gz` branch, `ssh.rs:1331-1336`).
+
+### 7.2 Change
+1. New module `remote/src/bundled_server.rs`: `bundled_remote_server(platform: &RemotePlatform) -> Option<PathBuf>`; search order: `$ZED_REMOTE_SERVER_DIR` (override), `<exe>/../Resources/remote-server/<os>-<arch>/remote-server` (macOS bundle), `<exe_dir>/../libexec/<product>/remote-server/<os>-<arch>/remote-server` (Linux/prefix installs), build-time `option_env!("REMOTE_SERVER_DIR")` (what the MacPorts port sets).
+2. Hook in `ensure_server_binary` of ssh/wsl/docker **before** the download branch, reusing `upload_local_server_binary` + `extract_server_binary`.
+3. Remove the network path from fork builds: setting `remote.allow_server_download` (default `false`, user scope) guards `get_download_url` and `download_server_binary_locally`; failure message names the missing platform and the expected path. Result: no contact with `cloud.zed.dev` for remote dev.
+4. **Skew protection:** name the remote file `zed-remote-server-{channel}-{version}-{git_sha_short}` (fork builds) and, after reuse-detection, compare the `version` output (add commit sha) to the client's `AppCommitSha`; mismatch re-uploads. Upstream's current check is file-name only.
+5. Packaging: the port builds `-p remote_server` for the host arch (separate invocation as upstream does, "prevent feature unification", `bundle-mac:115`) and installs it into the bundle. O3 decides whether to add x86_64-apple-darwin and Linux (musl, `rust-toolchain.toml` already lists `x86_64-unknown-linux-musl`; upstream cross-builds with zig/xwin, `transport.rs` `RemoteServerBuildMode`). Linux targets from a macOS build host need either `cargo-zigbuild` in the port or CI-produced artifacts [INFERENCE: not tested].
+6. The remote server keeps its own `reqwest` client for language servers on the remote host (not Zed-owned); document this in the network inventory.
+
+Verification: unit test for search order and for "download disabled" error; integration: connect to a localhost SSH target and a Linux container with the network blocked at the client except the SSH port.
+
+## 8. WS8 `fork/ai-local-first`
+
+Facts: `agent.default_model` = `zed.dev`/`claude-sonnet-4` (default.json:1225-1229) and is unwrapped (`agent_settings.rs:794`); `edit_predictions.provider: "zed"` (:1987); the web-search tool exists only for the cloud provider (`agent/src/tools/web_search_tool.rs:60-67`); plan gating and upsell in `ai_onboarding`, `agent_ui/src/agent_panel.rs:6434`; `disable_ai` exists and is honored in ~20 files. In-tree BYO/local providers include anthropic, openai-compatible, ollama, lmstudio, llama.cpp, bedrock, google, deepseek, codestral, copilot ([INFERENCE: confirm the full list under `crates/language_models/src/provider/`]).
+
+Work:
+1. Default model fallback when the cloud provider is unavailable (registry already falls back; confirm UI shows a configure prompt rather than a sign-in upsell). Pick default provider/model deliberately; tests that pin `zed.dev` (`agent_ui.rs` tests at ~`1000-1120`) need review.
+2. Do not register the `zed.dev` provider unless a server is configured (`language_models` registration) or hide it in the provider list.
+3. Remove plan/trial/upsell surfaces (`ai_onboarding`, plan chip) when signed out.
+4. Replace cloud web search with a pluggable provider (SearXNG/Brave) behind the same tool; optional feature, classify `L`.
+5. Edit predictions: default `provider: "none"`; document Ollama/OpenAI-compatible/Codestral paths; Copilot is a third-party service the user may enable.
+6. Network inventory doc: every host the build can contact and why (language servers, ACP registry CDN, GitHub, user-configured providers).
+
+## 9. WS7 identity, targets, packaging
+
+- **Identity patch (target branches only):** product name, bundle id (`crates/zed/Cargo.toml:286-315` `identifier = "dev.zed.Zed*"`), URL scheme `zed://`, CLI binary name, About/menu strings, `release_channel` display names, Info.plist, icons, notification ids (`dev.zed.Oops`, `zed/src/main.rs:1181`), docs URL (`release_channel/src/lib.rs:10`), status/merch URLs and "Jobs" menu (`zed/src/zed.rs:114-115`, `app_menus.rs:322,335`). Must co-install with real Zed (blocked by O1).
+- **Channel:** decide stable vs dev (see 6.4).
+- **MacPorts port** in `macports-ports-local` (template: `aqua/gram/Portfile`): `PortGroup cargo`+`cargo_vendor` with `cargo.git_sources` for the 29 git deps (rev-pinned, same as upstream `Cargo.toml`), tarball on the fork's release page built by a repin script; `build.env-append ZED_UPDATE_EXPLANATION=...`; `build.args` for `-p zed -p cli -p remote_server`; bundle assembled in `destroot` (no signing/notarization/DMG, no cargo-bundle); depends on MacPorts `git`. Policy: tracks `v<rel>-local<NN>` tags only (owner decision 2026-09-29), port disables update checks (build env), name must not be `zed`.
+- **Build prerequisites to verify in a spike:** gpui on macOS compiles Metal shaders at build time and needs the Xcode Metal toolchain [INFERENCE: gram's Portfile notes its wgpu build has no such need; confirm in `gpui_macos` build script of the pinned gpui rev]; `bundle-mac` env (`ZED_BUNDLE`, `ZED_RELEASE_CHANNEL`, `RELEASE_CHANNEL` file at compile time, `ZED_COMMIT_SHA`) must be reproduced; `git_sha` embedding when building from a tarball without `.git` (`crates/zed/build.rs:48`).
+- Branch/tag naming for the port: `v<upstream-rel>-local<NN>` on `target/macports`.
+
+## 10. Phases and exit gates
+
+| Phase | Scope | Exit gate |
+|---|---|---|
+| P0 | WS0: branches, docs, issues, sync script dry-run | `fork/sync check` runs clean; epic and child issues filed |
+| P1 | WS1 defaults; baseline network capture of upstream build vs `fork/decouple` | capture shows no zed-owned host contacted; settings tests pass |
+| P2 | WS3 no-collab; WS4 on-request; WS6 bundled server (parallel) | per-branch verification lines in issues |
+| P3 | WS5 registries; WS2 telemetry sink; WS8 AI | registry tests; sink test; AI smoke with a local model |
+| P4 | WS7 target branches + port spike (build from tag, bundle, run) | `target/macports` builds and launches; acceptance criteria 1, 5 |
+| P5 | Sync dry-runs x2 with real upstream movement; science epic scoped | acceptance criteria 3, 8 |
+
+## 11. Verification matrix (what proves what)
+
+| Claim | Check |
+|---|---|
+| No traffic to zed-owned hosts | run build with `mitmproxy`/`pf` log or `lsof -i`/`nettop` over a scripted 30-min session; grep for `zed.dev`, `zed-industries` |
+| Defaults decoupled | settings test loading `default.json`; targeted `cargo test -p extensions_ui -p client -p settings` |
+| Collab compiled out | `cargo tree -p zed -i livekit` empty; `cargo check -p zed` |
+| Registry behaviors | unit tests listed in 6.3 with a mock `HttpClient` |
+| Remote server | search-order unit tests; SSH integration against localhost/container |
+| Compatibility invariants | `script/fork-check-ext-compat` after sync |
+| Rebase health | `script/fork-sync check` reports ahead/behind and conflicts per branch |

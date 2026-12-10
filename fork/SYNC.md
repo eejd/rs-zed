@@ -1,0 +1,37 @@
+# SYNC: keeping the fork current with upstream
+
+Remotes: `origin` = `eejd/rs-zed`, `upstream` = `zed-industries/zed`. Registry of fork branches: [branches.txt](branches.txt).
+Tool: `script/fork-sync` (lives on `fork/meta`; run it from that worktree). `git config rerere.enabled true` and `rerere.autoUpdate true` are set in this clone.
+
+## Invariants
+- `main` is a **pure mirror**: only `git merge --ff-only upstream/main`. If `check` reports `ahead>0`, fix before anything else (move the commits to a branch).
+- Fork work lives only on `fork/*`, `feat/*`, `target/*`. Targets are **rebuilt**, never rebased.
+- Never `git stash`/`reset --hard` in a shared checkout; use worktrees (`../rs-zed.wt/<name>`).
+- Tag before destroying: `script/fork-sync rebuild` tags the previous target tip `archive/target-<name>-<date>`.
+
+## Weekly cadence (~15 min when quiet)
+1. `script/fork-sync check`: shows mirror drift, newest stable tag, and per branch ahead/behind plus a `CONFLICT`/`clean` probe against the *new* upstream (uses `git merge-tree --write-tree`, no worktree changes).
+2. `script/fork-sync ff-main` then `git push origin main` (fast-forward only; never force).
+3. `script/fork-sync rebase`: rebases each registered branch onto `main` in the `sync` worktree. On conflict, resolve in `../rs-zed.wt/sync`, `git rebase --continue`, rerun. Keep conflict fixes inside the branch's own commits; record notable ones below.
+4. Push rebased branches with `git push --force-with-lease=<branch>:<old-sha> origin <branch>` (pin the lease to the old sha).
+5. `script/fork-sync rebuild dev`, then `cargo check -p zed` (and the branch-specific tests from PLAN.md section 11). Push `target/dev` with a pinned lease.
+6. Extension compatibility gate: after WS5 lands, run `script/fork-check-ext-compat`; a changed upstream wasm API range or new `since_v*` WIT is an event to handle, not a rebase detail (PLAN.md 6.4).
+
+## Stable-tag cycle (MacPorts target)
+When upstream tags a new stable `vX.Y.Z` (see `check`): `script/fork-sync rebuild macports vX.Y.Z`, resolve conflicts (the branches were authored against `main`, so older stable code can need small adjustments; those fixups belong in a `target/macports` fixup commit, not in the feature branches), build, smoke, then tag `vX.Y.Z-localNN` and update the port (version, checksums, vendor tarball).
+
+## Things to watch each sync (highest conflict probability)
+| Area | Why |
+|---|---|
+| `assets/settings/default.json` | every WS1 patch is a hunk here; comment blocks are edited upstream |
+| `crates/agent_settings`, `agent_ui`, `ai_onboarding` | fast-moving, WS8 |
+| `crates/title_bar`, `crates/zed/src/main.rs`, `zed.rs` | WS3 cfg hunks, init order |
+| `crates/extension_host`, `extensions_ui`, `extension_api/wit` | WS4/WS5 and compatibility invariants |
+| `crates/remote/src/transport*` | WS6 hooks |
+| root `Cargo.toml`, `Cargo.lock` | gpui rev bumps, git deps (vendor tarball must be rebuilt when `Cargo.lock` git sources change) |
+
+## Conflict log
+(Append: date, branch, file, cause, resolution. Empty at creation.)
+
+## Upstream submission path
+`U` branches: rebase on `main`, remove fork naming, add tests, open a PR against `zed-industries/zed` following upstream `CONTRIBUTING.md` (including any contributor agreement); keep the local branch until the change lands in `main`, then drop it from `branches.txt` after a sync shows it fully absorbed.

@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Soft-fork maintenance for the Zed fork. See fork/SYNC.md.
+#
+#   script/fork-sync check                 read-only: mirror state, per-branch ahead/behind, conflict probe
+#   script/fork-sync ff-main               fast-forward local main to upstream/main (never rewrites)
+#   script/fork-sync rebase                rebase every registered branch that exists onto main
+#   script/fork-sync rebuild dev           rebuild target/dev from main (merge --no-ff, registry order)
+#   script/fork-sync rebuild macports TAG  rebuild target/macports from an upstream stable tag
+#
+# Mutating commands run in a dedicated worktree (FORK_WT, default ../rs-zed.wt/sync) so they never touch
+# the caller's checkout. Needs git >= 2.38 (merge-tree --write-tree).
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+registry="${FORK_REGISTRY:-fork/branches.txt}"
+wt="${FORK_WT:-$(dirname "$root")/rs-zed.wt/sync}"
+upstream="${FORK_UPSTREAM:-upstream}"
+mirror="${FORK_MIRROR:-main}"
+
+branches() { # prints "branch class targets" for registered branches that exist
+  local b c t
+  while read -r b c t; do
+    [[ -z "${b:-}" || "$b" == \#* ]] && continue
+    git show-ref --verify --quiet "refs/heads/$b" && echo "$b $c $t"
+  done < <(git show "fork/meta:$registry")
+}
+
+fetch() { git fetch "$upstream" --tags --prune --quiet; }
+
+with_wt() { # ensure a detached worktree exists at $wt
+  [[ -d "$wt" ]] || git worktree add --detach "$wt" "$mirror" >/dev/null
+}
+
+cmd_check() {
+  fetch
+  local up="$upstream/$mirror"
+  read -r behind ahead < <(git rev-list --left-right --count "$up...$mirror")
+  echo "main vs $up: ahead=$ahead behind=$behind"
+  [[ "$ahead" == 0 ]] || echo "WARNING: $mirror carries $ahead non-upstream commit(s); it must be a pure mirror"
+  local newest_stable
+  newest_stable=$(git tag -l 'v[0-9]*' | grep -Ev -- '-pre$' | sort -V | tail -1)
+  echo "newest stable tag: ${newest_stable:-none}"
+  printf '%-30s %-3s %6s %6s  %s\n' branch cls ahead behind "rebase-onto-$(git rev-parse --short "$up")"
+  branches | while read -r b c _; do
+    read -r bh ah < <(git rev-list --left-right --count "$mirror...$b")
+    if git merge-tree --write-tree --quiet "$up" "$b" >/dev/null 2>&1; then r=clean; else r=CONFLICT; fi
+    printf '%-30s %-3s %6s %6s  %s\n' "$b" "$c" "$ah" "$bh" "$r"
+  done
+}
+
+cmd_ff_main() {
+  fetch
+  git merge-base --is-ancestor "$mirror" "$upstream/$mirror" \
+    || { echo "refusing: $mirror is not an ancestor of $upstream/$mirror (mirror must stay pure)"; exit 1; }
+  if git worktree list --porcelain | grep -q "^branch refs/heads/$mirror\$"; then
+    echo "$mirror is checked out in a worktree; run: git -C <that worktree> merge --ff-only $upstream/$mirror"; exit 1
+  fi
+  git update-ref "refs/heads/$mirror" "$upstream/$mirror"
+  echo "$mirror -> $(git rev-parse --short "$mirror")"
+}
+
+cmd_rebase() {
+  with_wt
+  branches | while read -r b _ _; do
+    echo "== $b"
+    git -C "$wt" checkout --quiet "$b"
+    git -C "$wt" rebase "$mirror" || { echo "STOP: resolve in $wt then rerun"; exit 1; }
+  done
+  git -C "$wt" checkout --quiet --detach "$mirror"
+}
+
+cmd_rebuild() {
+  local target=$1 base=${2:-$mirror}
+  with_wt
+  local archive="archive/target-$target-$(date +%F)"
+  git show-ref --verify --quiet "refs/heads/target/$target" && git tag -f "$archive" "target/$target" >/dev/null
+  git -C "$wt" checkout --quiet -B "target/$target" "$base"
+  branches | while read -r b _ t; do
+    [[ ",$t," == *",$target,"* ]] || continue
+    echo "== merge $b"
+    git -C "$wt" merge --no-ff --no-edit -m "Merge $b into target/$target" "$b" \
+      || { echo "STOP: resolve in $wt, commit, rerun remaining merges by hand (rerere records the resolution)"; exit 1; }
+  done
+  echo "target/$target rebuilt on $base: $(git -C "$wt" rev-parse --short HEAD)"
+}
+
+case "${1:-}" in
+  check) cmd_check ;;
+  ff-main) cmd_ff_main ;;
+  rebase) cmd_rebase ;;
+  rebuild)
+    case "${2:-}" in
+      dev) cmd_rebuild dev "$mirror" ;;
+      macports) [[ -n "${3:-}" ]] || { echo "usage: rebuild macports <stable-tag>"; exit 2; }; cmd_rebuild macports "$3" ;;
+      *) echo "usage: rebuild dev | rebuild macports <tag>"; exit 2 ;;
+    esac ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
+esac
