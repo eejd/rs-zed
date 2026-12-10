@@ -14,7 +14,8 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 registry="${FORK_REGISTRY:-fork/branches.txt}"
-wt="${FORK_WT:-$(dirname "$root")/rs-zed.wt/sync}"
+primary=$(dirname "$(cd "$(git rev-parse --git-common-dir)" && pwd)")
+wt="${FORK_WT:-$(dirname "$primary")/rs-zed.wt/sync}"
 upstream="${FORK_UPSTREAM:-upstream}"
 mirror="${FORK_MIRROR:-main}"
 
@@ -26,7 +27,8 @@ branches() { # prints "branch class targets" for registered branches that exist
   done < <(git show "fork/meta:$registry")
 }
 
-fetch() { git fetch "$upstream" --tags --prune --quiet; }
+# Branches are mirrored; only v* tags are fetched (upstream force-moves the `nightly` tag, which a plain --tags rejects).
+fetch() { git fetch "$upstream" --prune --quiet "+refs/heads/*:refs/remotes/$upstream/*" "refs/tags/v*:refs/tags/v*"; }
 
 with_wt() { # ensure a detached worktree exists at $wt
   [[ -d "$wt" ]] || git worktree add --detach "$wt" "$mirror" >/dev/null
@@ -60,10 +62,20 @@ cmd_ff_main() {
   echo "$mirror -> $(git rev-parse --short "$mirror")"
 }
 
+busy() { # branch checked out in a worktree other than $wt? then refuse (git would too, and a forced move would corrupt that checkout)
+  local b=$1 path
+  path=$(git worktree list --porcelain | awk -v ref="refs/heads/$1" '/^worktree /{p=substr($0,10)} $0=="branch " ref {print p}')
+  if [[ -n "$path" && "$path" != "$wt" ]]; then
+    echo "branch $b is checked out in $path; finish work there, then: git worktree remove $path"; return 0
+  fi
+  return 1
+}
+
 cmd_rebase() {
   with_wt
   branches | while read -r b _ _; do
     echo "== $b"
+    if busy "$b"; then exit 1; fi
     git -C "$wt" checkout --quiet "$b"
     git -C "$wt" rebase "$mirror" || { echo "STOP: resolve in $wt then rerun"; exit 1; }
   done
@@ -73,6 +85,7 @@ cmd_rebase() {
 cmd_rebuild() {
   local target=$1 base=${2:-$mirror}
   with_wt
+  if busy "target/$target"; then exit 1; fi
   local archive="archive/target-$target-$(date +%F)"
   git show-ref --verify --quiet "refs/heads/target/$target" && git tag -f "$archive" "target/$target" >/dev/null
   git -C "$wt" checkout --quiet -B "target/$target" "$base"
