@@ -17,6 +17,16 @@ Session: 340 s, startup only, folder with two files open, no UI interaction (no 
 | anything to `*.zed.dev`, `zed-industries` hosts | **0** | | | |
 | non-loopback sockets seen directly (bypassing the proxy) | **0** | | | |
 
+## Run 2: 2026-12-11, `target/dev` @ `0a9edde8de` (adds WS4 `feat/extension-on-request` + D-08), same method
+
+| Destination | Count | Notes |
+|---|---|---|
+| `CONNECT cdn.agentclientprotocol.com:443` | 1 | ACP registry (WS8) |
+| `localhost:11434`, `:1234`, `:8080` model probes | 1, 2, 2 | local only |
+| `GET .../extensions/updates` | **0** | was 1 in run 1; removed by WS4 + D-08 |
+| `*.zed.dev` / zed-owned hosts | **0** | |
+| direct non-loopback sockets | **0** | |
+
 ## Positive control: same binary, settings re-enabling upstream defaults (`script/fork-net-capture/upstream-defaults.json`)
 
 `telemetry.metrics/diagnostics` true, `server_url` `https://zed.dev`, `auto_update` true, `auto_install_extensions {html}`, `suggest_extensions` true.
