@@ -806,6 +806,8 @@ mod tests {
                         .extension
                         .auto_install_extensions
                         .insert(Arc::from("html"), false);
+                    // The fork turns suggestions off in default.json; these tests exercise them.
+                    content.extension.suggest_extensions = Some(true);
                 });
             });
             cx.set_global(db::AppDatabase::test_new());
