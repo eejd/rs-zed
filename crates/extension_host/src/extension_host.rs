@@ -313,7 +313,9 @@ actions!(
     zed,
     [
         /// Reloads all installed extensions.
-        ReloadExtensions
+        ReloadExtensions,
+        /// Checks the extension registry for updates to installed extensions and installs them.
+        CheckExtensionUpdates
     ]
 );
 
@@ -341,6 +343,11 @@ pub fn init(
     cx.on_action(|_: &ReloadExtensions, cx| {
         let store = cx.global::<GlobalExtensionStore>().0.clone();
         store.update(cx, |store, cx| drop(store.reload(None, cx)));
+    });
+
+    cx.on_action(|_: &CheckExtensionUpdates, cx| {
+        let store = cx.global::<GlobalExtensionStore>().0.clone();
+        store.update(cx, |store, cx| store.check_for_updates(cx));
     });
 
     cx.set_global(GlobalExtensionStore(store));
@@ -463,9 +470,14 @@ impl ExtensionStore {
 
         cx.spawn(async move |this, cx| {
             initial_index_load.await;
-            this.update(cx, |this, cx| this.auto_install_extensions(cx))
-                .ok();
-            this.update(cx, |this, cx| this.check_for_updates(cx)).ok();
+            this.update(cx, |this, cx| {
+                if !ExtensionSettings::get_global(cx).check_extensions_on_startup {
+                    return;
+                }
+                this.auto_install_extensions(cx);
+                this.check_for_updates(cx);
+            })
+            .ok();
         })
         .detach();
 

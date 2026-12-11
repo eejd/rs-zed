@@ -517,7 +517,7 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn extensions_section() -> [SettingsPageItem; 2] {
+    fn extensions_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Extensions"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -526,9 +526,25 @@ fn general_page(cx: &App) -> SettingsPage {
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("suggest_extensions"),
-                    pick: |settings_content| Some(&settings_content.extension.suggest_extensions),
+                    pick: |settings_content| settings_content.extension.suggest_extensions.as_ref(),
                     write: |settings_content, value, _| {
-                        settings_content.extension.suggest_extensions = value.unwrap_or(true);
+                        settings_content.extension.suggest_extensions = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Check Extensions On Startup",
+                description: "Whether to contact the extension registry on startup to install default extensions and check for updates.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("check_extensions_on_startup"),
+                    pick: |settings_content| {
+                        settings_content.extension.check_extensions_on_startup.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.extension.check_extensions_on_startup = value;
                     },
                 }),
                 metadata: None,
