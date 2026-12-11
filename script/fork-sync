@@ -20,10 +20,10 @@ upstream="${FORK_UPSTREAM:-upstream}"
 mirror="${FORK_MIRROR:-main}"
 
 branches() { # prints "branch class targets" for registered branches that exist
-  local b c t
-  while read -r b c t; do
+  local b c t base
+  while read -r b c t base; do
     [[ -z "${b:-}" || "$b" == \#* ]] && continue
-    git show-ref --verify --quiet "refs/heads/$b" && echo "$b $c $t"
+    git show-ref --verify --quiet "refs/heads/$b" && echo "$b $c $t ${base:--}"
   done < <(git show "fork/meta:$registry")
 }
 
@@ -44,7 +44,7 @@ cmd_check() {
   newest_stable=$(git tag -l 'v[0-9]*' | grep -Ev -- '-pre$' | sort -V | tail -1)
   echo "newest stable tag: ${newest_stable:-none}"
   printf '%-30s %-3s %6s %6s  %s\n' branch cls ahead behind "rebase-onto-$(git rev-parse --short "$up")"
-  branches | while read -r b c _; do
+  branches | while read -r b c _ _; do
     read -r bh ah < <(git rev-list --left-right --count "$mirror...$b")
     if git merge-tree --write-tree --quiet "$up" "$b" >/dev/null 2>&1; then r=clean; else r=CONFLICT; fi
     printf '%-30s %-3s %6s %6s  %s\n' "$b" "$c" "$ah" "$bh" "$r"
@@ -73,13 +73,22 @@ busy() { # branch checked out in a worktree other than $wt? then refuse (git wou
 
 cmd_rebase() {
   with_wt
-  branches | while read -r b _ _; do
-    echo "== $b"
+  local tips; tips=$(mktemp)
+  branches | while read -r b _ _ _; do echo "$b $(git rev-parse "refs/heads/$b")"; done > "$tips"
+  oldtip() { awk -v b="$1" '$1==b{print $2}' "$tips"; }
+  branches | while read -r b _ _ base; do
+    echo "== $b (onto ${base/#-/$mirror})"
     if busy "$b"; then exit 1; fi
     git -C "$wt" checkout --quiet "$b"
-    git -C "$wt" rebase "$mirror" || { echo "STOP: resolve in $wt then rerun"; exit 1; }
+    if [[ "$base" == "-" ]]; then
+      git -C "$wt" rebase "$mirror" || { echo "STOP: resolve in $wt then rerun"; exit 1; }
+    else
+      # stacked branch: replay only its own commits on the (already rebased) base branch
+      git -C "$wt" rebase --onto "$base" "$(oldtip "$base")" "$b" || { echo "STOP: resolve in $wt then rerun"; exit 1; }
+    fi
   done
   git -C "$wt" checkout --quiet --detach "$mirror"
+  echo "old tips (for --force-with-lease):"; cat "$tips"; rm -f "$tips"
 }
 
 cmd_rebuild() {
@@ -89,7 +98,7 @@ cmd_rebuild() {
   local archive="archive/target-$target-$(date +%F)"
   git show-ref --verify --quiet "refs/heads/target/$target" && git tag -f "$archive" "target/$target" >/dev/null
   git -C "$wt" checkout --quiet -B "target/$target" "$base"
-  branches | while read -r b _ t; do
+  branches | while read -r b _ t _; do
     [[ ",$t," == *",$target,"* ]] || continue
     echo "== merge $b"
     git -C "$wt" merge --no-ff --no-edit -m "Merge $b into target/$target" "$b" \
