@@ -25,6 +25,7 @@ branches() { # prints "branch class targets" for registered branches that exist
     [[ -z "${b:-}" || "$b" == \#* ]] && continue
     git show-ref --verify --quiet "refs/heads/$b" && echo "$b $c $t ${base:--}"
   done < <(git show "fork/meta:$registry")
+  return 0 # the last registry entry may not exist yet; that must not fail the pipelines that use this
 }
 
 # Branches are mirrored; only v* tags are fetched (upstream force-moves the `nightly` tag, which a plain --tags rejects).
