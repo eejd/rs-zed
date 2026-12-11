@@ -4,6 +4,7 @@ fork/decouple              L  dev,macports
 fork/no-collab             U  dev,macports
 feat/telemetry-sink        U  dev
 feat/extension-on-request  U  dev,macports
+fork/decouple-extensions   L  dev,macports
 feat/extension-registries  L  dev,macports
 feat/remote-server-bundled L  dev,macports
 fork/ai-local-first        L  dev,macports

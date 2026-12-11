@@ -23,12 +23,14 @@ flowchart LR
   M --> NC[fork/no-collab]
   M --> AI[fork/ai-local-first]
   M --> E1[feat/extension-on-request]
+  E1 --> D8[fork/decouple-extensions]
   E1 --> E2[feat/extension-registries]
   M --> TS[feat/telemetry-sink]
   M --> RS[feat/remote-server-bundled]
   DEC --> TD[target/dev = main + all]
   NC --> TD
   AI --> TD
+  D8 --> TD
   E2 --> TD
   TS --> TD
   RS --> TD
@@ -58,7 +60,7 @@ Diff budgets (enforced in review, measured with `git diff main..<branch> --stat`
 | Branch | Budget |
 |---|---|
 | `fork/decouple` | `assets/settings/default.json` + `crates/settings_content` only if a default needs a new field; <= 6 files |
-| `feat/extension-on-request` | <= 4 files |
+| `feat/extension-on-request` | 7 files as built (settings content + host + test + settings UI item + docs + default.json); upstream expects UI and docs entries with a new setting |
 | `feat/telemetry-sink` | `client/src/telemetry.rs` hook + new crate |
 | `fork/no-collab` | `zed`, `title_bar`, `file_finder`, `git_ui`, Cargo manifests; <= 15 files |
 | `feat/remote-server-bundled` | `remote/src/transport*.rs` hooks + new module |
@@ -75,12 +77,13 @@ All in `assets/settings/default.json`. Each is its own commit with the current l
 | D-05 | `auto_install_extensions` | `{ "html": true }` -> `{}` | nothing installed from the registry at startup | 2417 |
 | D-05b | `suggest_extensions` | `true` -> `false` | no extension suggestions | 2421 |
 | D-07 | `title_bar.show_sign_in`, `title_bar.show_onboarding_banner` | `true` -> `false` | no Sign In button or banner | 645, 639 |
+| D-08 | `check_extensions_on_startup` (new, WS4) | `true` -> `false` | no registry traffic at startup; lives on `fork/decouple-extensions`, stacked on `feat/extension-on-request` | added by WS4 |
 
 Not in WS1 (needs code or test work, tracked in WS8): `agent.default_model` (`agent_settings.rs:794` does `agent.default_model.unwrap()`, so the key cannot simply be removed) and `edit_predictions.provider: "zed"` (default.json:1987).
 
 Tests that pinned old defaults (fixed inside the same commits, no re-pinning of upstream values): `settings_store.rs:1917` asserted `auto_update: true` (now `false`, rides D-03); three `client` telemetry tests assumed metrics on (`client/src/telemetry.rs` `init_test` now enables metrics explicitly, rides D-01). Verified 2026-12-11 with `nice -n 19 cargo test -j 4 --lib`: `settings` 51/51, `client` 23/23, `extension_host` 47/47, `title_bar` 8/8, `extensions_ui` 23/24.
 
-Pre-existing, unrelated: `extensions_ui::extension_suggestions::tests::test_suggestion_returns_after_failed_install` fails identically with upstream's `default.json` on this host. It is not hermetic: `install_or_upgrade_extension_at_endpoint` calls `tempfile::tempdir_in(staging_dir)` on the real filesystem, and this machine has a real `~/Library/Application Support/Zed/extensions/staging`, so the "failed install" path is not taken. Expected to pass on a host without a real Zed data dir. Left alone per the unrelated-failure rule; note for CI/port builds.
+Pre-existing, unrelated: `extensions_ui::extension_suggestions::tests::test_suggestion_returns_after_failed_install` fails identically with upstream's `default.json` on this host (confirmed 2026-12-11 with the swapped-defaults method in SYNC.md; an earlier check that did not control for the shared target dir was invalid). It is not hermetic: `install_or_upgrade_extension_at_endpoint` calls `tempfile::tempdir_in(staging_dir)` on the real filesystem, and this machine has a real `~/Library/Application Support/Zed/extensions/staging`, so the "failed install" path is not taken. Expected to pass on a host without a real Zed data dir. Left alone per the unrelated-failure rule; note for CI/port builds.
 
 Expected result: no listed feature opens a socket to a zed-owned host with no credentials. Residual (documented, intentional): language-server and Node downloads from their upstream hosts (rust-analyzer, clangd, golang, astral, nodejs.org, GitHub) and the ACP agent registry (`cdn.agentclientprotocol.com`, `project/src/agent_registry_store.rs:20`); both are not Zed-owned and tracked under WS8/WS7 as "user-visible network inventory".
 
@@ -133,10 +136,10 @@ Plan:
 - `ExtensionIndexEntry { manifest, dev }` (`:283`) is the persisted install record.
 
 ### 6.2 WS4 `feat/extension-on-request` (U)
-- New setting `extension.check_on_startup` (bool). Default `true` upstream-compatible in code, `false` in the fork via `default.json` (a WS1 line). When false: skip `auto_install_extensions` and `check_for_updates` at `extension_host.rs:462-468`.
-- New action `zed: check extension updates` (command palette + button on the extensions page) calling the existing `ExtensionStore::check_for_updates`; manual installs unchanged.
+- **Implemented** (`feat/extension-on-request`, commit `3aece785c7`): top-level setting `check_extensions_on_startup` (settings are flat; it lives in `ExtensionSettingsContent`), default `true` in code and `default.json` so behavior is unchanged upstream. When false the startup task skips both `auto_install_extensions` and `check_for_updates` (`extension_host.rs` startup spawn). The fork default `false` is D-08 on the stacked branch `fork/decouple-extensions` (it needs the key to exist, so it cannot live on `fork/decouple`).
+- **Implemented:** action `zed: check extension updates` (`CheckExtensionUpdates`) calling the existing `ExtensionStore::check_for_updates`; settings UI item and `all-settings.md` entry. Not yet: a button on the extensions page.
 - Offline behavior: failed registry fetch shows an inline error on the page, no retries or toasts at startup.
-- Tests: with `check_on_startup=false`, a mock HTTP client records zero requests after `ExtensionStore::new` + index load; with true, existing behavior.
+- **Tests (added, passing):** `test_startup_contacts_registry_when_check_extensions_on_startup_enabled` and `test_startup_does_not_contact_registry_when_check_extensions_on_startup_disabled` record request URIs through `FakeHttpClient::create` after `ExtensionStore::new` + index load.
 - **Offline baseline:** upstream auto-installs `html` because HTML language support is an extension. `extensions/html`, `glsl`, `proto`, `workflows` are in this repo. Build the ones we want from source (`extension_cli package`, target `wasm32-wasip2`, already in `rust-toolchain.toml`), ship them in the install, and install them from the bundle on first run with origin `bundled`. This removes the last reason to contact a registry for basic language support. Consequence of D-05 until this lands: HTML files have no highlighting.
 
 ### 6.3 WS5 `feat/extension-registries` (L, U-candidate pieces)

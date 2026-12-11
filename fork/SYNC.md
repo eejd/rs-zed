@@ -30,6 +30,9 @@ When upstream tags a new stable `vX.Y.Z` (see `check`): `script/fork-sync rebuil
 | `crates/remote/src/transport*` | WS6 hooks |
 | root `Cargo.toml`, `Cargo.lock` | gpui rev bumps, git deps (vendor tarball must be rebuilt when `Cargo.lock` git sources change) |
 
+## Testing gotcha: do not share `CARGO_TARGET_DIR` between worktrees for settings-sensitive tests
+`assets/settings/default.json` is read **at runtime from a path baked in when the embedding crate was built**. With one shared target dir, a test run in worktree B can silently read worktree A's `default.json` (seen 2026-12-11: `settings` test on a main-based branch saw fork defaults). Either give each worktree its own target dir for these runs, or run the tests in the worktree that owns the target dir; to prove which defaults a run used, swap the file on disk in the owning worktree and rerun. Use `nice -n 19 cargo ... -j 4`.
+
 ## Conflict log
 (Append: date, branch, file, cause, resolution. Empty at creation.)
 
