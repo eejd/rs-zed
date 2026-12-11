@@ -36,5 +36,8 @@ When upstream tags a new stable `vX.Y.Z` (see `check`): `script/fork-sync rebuil
 ## Conflict log
 (Append: date, branch, file, cause, resolution. Empty at creation.)
 
-## Upstream submission path
-`U` branches: rebase on `main`, remove fork naming, add tests, open a PR against `zed-industries/zed` following upstream `CONTRIBUTING.md` (including any contributor agreement); keep the local branch until the change lands in `main`, then drop it from `branches.txt` after a sync shows it fully absorbed.
+## Upstream contact policy (owner rule, 2026-12-11)
+**All work is fork-only.** Nothing is pushed, PR'd, commented, or filed against `zed-industries/zed` (the `upstream` remote) unless it is a proposed fix or feature PR that has been tested locally **and** explicitly approved by the human owner for that specific PR. No issues, comments, reactions, or review activity upstream by agents or scripts.
+- The `upstream` remote's push URL is set to `DISABLED_no_push_to_upstream`, so an accidental `git push upstream` fails. Fetch only.
+- `gh` commands must always carry `-R eejd/rs-zed`; never rely on the default repo (this clone is a fork, so `gh` may default to the parent).
+- A `U` branch is *eligible* for submission; eligibility is not approval. To submit: owner asks for it, rebase on current `main`, remove fork naming, add tests, follow upstream `CONTRIBUTING.md` (including any contributor agreement), owner reviews the diff and the PR text, then the owner (or the agent on explicit instruction) opens the PR. Keep the local branch until the change lands in `main`, then drop it from `branches.txt` after a sync shows it fully absorbed.

@@ -3,6 +3,9 @@
 Status: planning (2026-12-10). Baseline: upstream `zed-industries/zed` `f556ceff86` (workspace 1.34.0-dev; latest stable tag `v1.32.0`).
 Detailed design and patch inventory: [PLAN.md](PLAN.md). Evidence behind the decoupling scope: [AUDIT.md](AUDIT.md). Sync runbook: [SYNC.md](SYNC.md). Measured traffic: [NETWORK.md](NETWORK.md).
 
+## 0. Standing rule
+All work is fork-only. Nothing is pushed, PR'd, or filed against `zed-industries/zed` unless it is a proposed fix/feature PR, tested locally, with explicit human validation for that PR. See SYNC.md "Upstream contact policy".
+
 ## 1. Goal
 
 Maintain a **soft fork** that tracks upstream continuously, carries a small, well-separated set of fork-only changes,
