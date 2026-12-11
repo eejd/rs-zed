@@ -4,7 +4,6 @@ use collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings_macros::{MergeFrom, with_fallible_options};
-use util::serde::default_true;
 
 #[with_fallible_options]
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize, JsonSchema, MergeFrom)]
@@ -22,8 +21,16 @@ pub struct ExtensionSettingsContent {
     /// Whether to suggest installing extensions based on the files you open.
     ///
     /// Default: true
-    #[serde(default = "default_true")]
-    pub suggest_extensions: bool,
+    pub suggest_extensions: Option<bool>,
+    /// Whether to contact the extension registry on startup to install
+    /// `auto_install_extensions` and to check installed extensions for updates.
+    ///
+    /// When false, the registry is only contacted on request: when the
+    /// extensions page is opened, an extension is installed, or the
+    /// `zed: check extension updates` action is run.
+    ///
+    /// Default: true
+    pub check_extensions_on_startup: Option<bool>,
     /// The capabilities granted to extensions.
     pub granted_extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
 }
@@ -33,7 +40,8 @@ impl Default for ExtensionSettingsContent {
         Self {
             auto_install_extensions: HashMap::default(),
             auto_update_extensions: HashMap::default(),
-            suggest_extensions: true,
+            suggest_extensions: None,
+            check_extensions_on_startup: None,
             granted_extension_capabilities: None,
         }
     }

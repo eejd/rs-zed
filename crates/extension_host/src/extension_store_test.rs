@@ -4143,6 +4143,99 @@ fn create_extension_store_with(
     store
 }
 
+fn registry_requests_after_startup(
+    check_extensions_on_startup: bool,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.extension.check_extensions_on_startup = Some(check_extensions_on_startup);
+            });
+        });
+    });
+
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let http_client = FakeHttpClient::create({
+        let requests = requests.clone();
+        move |request| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().push(request.uri().to_string());
+                Ok(Response::builder()
+                    .status(200)
+                    .body(r#"{"data":[]}"#.into())?)
+            }
+        }
+    });
+
+    let fs = FakeFs::new(cx.executor());
+    let _store = cx.new(|cx| {
+        ExtensionStore::new(
+            PathBuf::from("/extensions"),
+            None,
+            Arc::new(ExtensionHostProxy::new()),
+            fs,
+            http_client.clone(),
+            http_client,
+            None,
+            managed_resources(cx),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+
+    requests.lock().clone()
+}
+
+#[gpui::test]
+async fn test_startup_contacts_registry_when_check_extensions_on_startup_enabled(
+    cx: &mut TestAppContext,
+) {
+    let requests = registry_requests_after_startup(true, cx);
+    assert!(
+        requests.iter().any(|uri| uri.contains("/extensions/updates")),
+        "expected an update check at startup, got {requests:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_startup_does_not_contact_registry_when_check_extensions_on_startup_disabled(
+    cx: &mut TestAppContext,
+) {
+    let requests = registry_requests_after_startup(false, cx);
+    assert!(
+        requests.is_empty(),
+        "expected no registry requests at startup, got {requests:?}"
+    );
+}
+
+#[gpui::test]
+fn test_default_settings_can_disable_startup_checks_and_suggestions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        use settings::Settings as _;
+
+        // Embedders (such as packagers) change these through default.json. A user settings file,
+        // even an empty one, must not silently flip them back to true.
+        let defaults = settings::default_settings()
+            .replace(
+                "\"check_extensions_on_startup\": true",
+                "\"check_extensions_on_startup\": false",
+            )
+            .replace("\"suggest_extensions\": true", "\"suggest_extensions\": false");
+        let mut store = SettingsStore::new(cx, &defaults);
+        store.set_user_settings("{}", cx).unwrap();
+        cx.set_global(store);
+
+        let extension_settings = crate::ExtensionSettings::get_global(cx);
+        assert!(!extension_settings.check_extensions_on_startup);
+        assert!(!extension_settings.suggest_extensions);
+    });
+}
+
 async fn insert_remote_relevant_extension(fs: &Arc<FakeFs>, id: &str) {
     fs.insert_tree(
         format!("/extensions/installed/{id}"),
