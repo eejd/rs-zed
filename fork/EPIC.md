@@ -1,7 +1,7 @@
 # EPIC: soft-fork of Zed for science and data-analysis work, decoupled from the commercial service
 
 Status: planning (2026-12-10). Baseline: upstream `zed-industries/zed` `f556ceff86` (workspace 1.34.0-dev; latest stable tag `v1.32.0`).
-Detailed design and patch inventory: [PLAN.md](PLAN.md). Evidence behind the decoupling scope: [AUDIT.md](AUDIT.md). Sync runbook: [SYNC.md](SYNC.md).
+Detailed design and patch inventory: [PLAN.md](PLAN.md). Evidence behind the decoupling scope: [AUDIT.md](AUDIT.md). Sync runbook: [SYNC.md](SYNC.md). Measured traffic: [NETWORK.md](NETWORK.md).
 
 ## 1. Goal
 
