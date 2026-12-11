@@ -78,7 +78,9 @@ All in `assets/settings/default.json`. Each is its own commit with the current l
 
 Not in WS1 (needs code or test work, tracked in WS8): `agent.default_model` (`agent_settings.rs:794` does `agent.default_model.unwrap()`, so the key cannot simply be removed) and `edit_predictions.provider: "zed"` (default.json:1987).
 
-Caveat to verify with a test run after the change: tests that read default settings (`extensions_ui` suggestion tests use `auto_install_extensions` at `extension_suggestions.rs:212,807`; `client` tests).
+Tests that pinned old defaults (fixed inside the same commits, no re-pinning of upstream values): `settings_store.rs:1917` asserted `auto_update: true` (now `false`, rides D-03); three `client` telemetry tests assumed metrics on (`client/src/telemetry.rs` `init_test` now enables metrics explicitly, rides D-01). Verified 2026-12-11 with `nice -n 19 cargo test -j 4 --lib`: `settings` 51/51, `client` 23/23, `extension_host` 47/47, `title_bar` 8/8, `extensions_ui` 23/24.
+
+Pre-existing, unrelated: `extensions_ui::extension_suggestions::tests::test_suggestion_returns_after_failed_install` fails identically with upstream's `default.json` on this host. It is not hermetic: `install_or_upgrade_extension_at_endpoint` calls `tempfile::tempdir_in(staging_dir)` on the real filesystem, and this machine has a real `~/Library/Application Support/Zed/extensions/staging`, so the "failed install" path is not taken. Expected to pass on a host without a real Zed data dir. Left alone per the unrelated-failure rule; note for CI/port builds.
 
 Expected result: no listed feature opens a socket to a zed-owned host with no credentials. Residual (documented, intentional): language-server and Node downloads from their upstream hosts (rust-analyzer, clangd, golang, astral, nodejs.org, GitHub) and the ACP agent registry (`cdn.agentclientprotocol.com`, `project/src/agent_registry_store.rs:20`); both are not Zed-owned and tracked under WS8/WS7 as "user-visible network inventory".
 
