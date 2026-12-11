@@ -2432,7 +2432,7 @@
   // When false, the registry is only contacted on request: when the extensions
   // page is opened, an extension is installed, or `zed: check extension updates`
   // is run.
-  "check_extensions_on_startup": true,
+  "check_extensions_on_startup": false,
   // Controls how completions are processed for this language.
   "completions": {
     // Controls how words are completed.
