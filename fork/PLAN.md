@@ -102,11 +102,13 @@ Approach: cargo feature `collab`, upstream-friendly, mirroring the existing `git
 |---|---|
 | `zed` | feature `collab` = `["dep:call","dep:channel","dep:collab_ui","git_ui/call", ...]`; `#[cfg(feature = "collab")]` on `main.rs:23,738,761,763`, `main.rs:1791,1811` (`zed://channel` handlers), `zed.rs:781,1329-1332,6594-6600`, `zed/app_menus.rs:1,collab_panel` |
 | `title_bar` | feature `collab` gates `pub mod collab` and the `ActiveCall` uses at `title_bar.rs:28,481,1139-1160,1665` |
-| `file_finder` | `ChannelStore::try_global` is already optional (`file_finder.rs:1076`); gate the import/field |
+| `audio` | feature `echo-cancellation` = `["dep:libwebrtc"]`, enabled by `livekit_client`; without it the existing no-op `EchoCanceller` is used (`audio` is used by `zed`, `agent_ui`, `settings_ui`, so it would otherwise keep `libwebrtc` in collab-off builds) |
+| `collab_ui` | depends on `title_bar` with `features = ["collab"]` |
+| `file_finder` | no change (`channel` has no webrtc dependency; `ChannelStore::try_global` already optional) |
 | `workspace` | no change: it already reaches calls through traits (`workspace.rs:9695-9705` `CallHandler`) |
 | root `Cargo.toml` | no change to members; `crates/collab` (server) stays a member, never built by `-p zed` |
 
-Targets build with the feature off. Default stays on in the branch so upstream-shaped CI keeps compiling both ways; the fork adds a CI/script check of `cargo check -p zed --no-default-features` [INFERENCE: zed has no `default` list today, so "off" may be the literal default; confirm when cutting the branch].
+Targets build with the feature off. Default on in `fork/no-collab`; D-09 on `fork/decouple-collab` (L, stacked) turns it off. Collab-off builds also need the built-in keymaps loaded with `load_asset_allow_partial_failure` (the default keymaps bind `collab_panel::*` actions that no longer exist), and `title_bar::init` called from `main.rs` (`collab_ui::init` normally does it).
 
 Verification: `cargo tree -p zed -i livekit` returns nothing in target builds; `cargo check -p zed` and `cargo test -p title_bar -p file_finder -p git_ui` pass; app starts and title bar renders without collab.
 
