@@ -4828,6 +4828,16 @@ Optional fields include `username`, `port`, `args`, `nickname`, `projects`, `upl
 
 `boolean` values
 
+## Allow Remote Server Download
+
+- Description: Whether Zed may download a remote server binary when none is bundled with the installation. A bundled server is looked up in `$ZED_REMOTE_SERVER_DIR`, `../Resources/remote-server` and `../libexec/<name>/remote-server` relative to the executable, and the build-time `REMOTE_SERVER_DIR`, each under `<os>-<arch>/remote-server`.
+- Setting: `allow_remote_server_download`
+- Default: `false`
+
+**Options**
+
+`boolean` values
+
 ## Redact Private Values
 
 - Description: Hide the values of variables from visual display in private files

@@ -238,9 +238,10 @@ impl DockerExecConnection {
             _ => version.to_string(),
         };
         let binary_name = format!(
-            "zed-remote-server-{}-{}",
+            "zed-remote-server-{}-{}{}",
             release_channel.dev_name(),
-            version_str
+            version_str,
+            super::commit_sha_file_suffix(release_channel, cx)
         );
         let dst_path =
             paths::remote_server_dir_relative().join(RelPath::from_unix_str(&binary_name).unwrap());
@@ -285,6 +286,30 @@ impl DockerExecConnection {
         }
 
         if binary_exists_on_server {
+            return Ok(dst_path.into());
+        }
+
+        if let Some(bundled_path) = crate::bundled_server::bundled_remote_server(&remote_platform) {
+            let tmp_path = paths::remote_server_dir_relative().join(
+                RelPath::from_unix_str(&format!(
+                    "download-{}-{}",
+                    std::process::id(),
+                    bundled_path.file_name().unwrap().to_string_lossy()
+                ))
+                .unwrap(),
+            );
+            self.upload_local_server_binary(
+                &bundled_path,
+                &tmp_path,
+                &remote_dir_for_server,
+                delegate,
+                cx,
+            )
+            .await
+            .context("uploading bundled server binary")?;
+            self.extract_server_binary(&dst_path, &tmp_path, &remote_dir_for_server, delegate, cx)
+                .await
+                .context("extracting bundled server binary")?;
             return Ok(dst_path.into());
         }
 

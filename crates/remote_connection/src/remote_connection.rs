@@ -440,6 +440,22 @@ impl ModalView for RemoteConnectionModal {
     }
 }
 
+/// Fails unless the settings allow downloading a remote server.
+fn ensure_server_download_allowed(platform: RemotePlatform, cx: &AsyncApp) -> Result<()> {
+    let allowed = cx.update(|cx| {
+        cx.try_global::<settings::SettingsStore>()
+            .and_then(|store| store.merged_settings().remote.allow_remote_server_download)
+            .unwrap_or(false)
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(remote::bundled_server::server_download_disabled_error(
+            &platform,
+        ))
+    }
+}
+
 #[derive(Clone)]
 pub struct RemoteClientDelegate {
     window: AnyWindowHandle,
@@ -496,6 +512,7 @@ impl remote::RemoteClientDelegate for RemoteClientDelegate {
     ) -> Task<anyhow::Result<PathBuf>> {
         let this = self.clone();
         cx.spawn(async move |cx| {
+            ensure_server_download_allowed(platform, cx)?;
             AutoUpdater::download_remote_server_release(
                 release_channel,
                 version.clone(),
@@ -527,6 +544,7 @@ impl remote::RemoteClientDelegate for RemoteClientDelegate {
         cx: &mut AsyncApp,
     ) -> Task<Result<Option<String>>> {
         cx.spawn(async move |cx| {
+            ensure_server_download_allowed(platform, cx)?;
             AutoUpdater::get_remote_server_release_url(
                 release_channel,
                 version,
@@ -662,6 +680,7 @@ impl remote::RemoteClientDelegate for BackgroundRemoteClientDelegate {
         cx: &mut AsyncApp,
     ) -> Task<anyhow::Result<PathBuf>> {
         cx.spawn(async move |cx| {
+            ensure_server_download_allowed(platform, cx)?;
             AutoUpdater::download_remote_server_release(
                 release_channel,
                 version.clone(),
@@ -693,6 +712,7 @@ impl remote::RemoteClientDelegate for BackgroundRemoteClientDelegate {
         cx: &mut AsyncApp,
     ) -> Task<Result<Option<String>>> {
         cx.spawn(async move |cx| {
+            ensure_server_download_allowed(platform, cx)?;
             AutoUpdater::get_remote_server_release_url(
                 release_channel,
                 version,

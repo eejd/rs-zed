@@ -1026,10 +1026,12 @@ impl SshRemoteConnection {
             ReleaseChannel::Dev => "build".to_string(),
             _ => version.to_string(),
         };
+        let commit_suffix = super::commit_sha_file_suffix(release_channel, cx);
         let binary_name = format!(
-            "zed-remote-server-{}-{}{}",
+            "zed-remote-server-{}-{}{}{}",
             release_channel.dev_name(),
             version_str,
+            commit_suffix,
             if self.ssh_platform.os.is_windows() {
                 ".exe"
             } else {
@@ -1075,6 +1077,25 @@ impl SshRemoteConnection {
         }
 
         if binary_exists_on_server {
+            return Ok(dst_path.into());
+        }
+
+        if let Some(bundled_path) = crate::bundled_server::bundled_remote_server(&self.ssh_platform)
+        {
+            let tmp_path = paths::remote_server_dir_relative().join(
+                RelPath::from_unix_str(&format!(
+                    "download-{}-{}",
+                    std::process::id(),
+                    bundled_path.file_name().unwrap().to_string_lossy()
+                ))
+                .unwrap(),
+            );
+            self.upload_local_server_binary(&bundled_path, &tmp_path, delegate, cx)
+                .await
+                .context("uploading bundled server binary")?;
+            self.extract_server_binary(&dst_path, &tmp_path, delegate, cx)
+                .await
+                .context("extracting bundled server binary")?;
             return Ok(dst_path.into());
         }
 
