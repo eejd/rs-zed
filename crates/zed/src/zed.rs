@@ -777,8 +777,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
-        let channels_panel =
-            collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
 
         async fn add_panel_when_ready(
@@ -796,12 +794,21 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             }
         }
 
+        #[cfg(feature = "collab")]
+        let channels_panel = add_panel_when_ready(
+            collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone()),
+            workspace_handle.clone(),
+            cx.clone(),
+        );
+        #[cfg(not(feature = "collab"))]
+        let channels_panel = futures::future::ready(());
+
         futures::join!(
             add_panel_when_ready(project_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
-            add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
+            channels_panel,
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
         );
@@ -1326,14 +1333,6 @@ fn register_actions(
         )
         .register_action(
             |workspace: &mut Workspace,
-             _: &collab_ui::collab_panel::ToggleFocus,
-             window: &mut Window,
-             cx: &mut Context<Workspace>| {
-                workspace.toggle_panel_focus::<collab_ui::collab_panel::CollabPanel>(window, cx);
-            },
-        )
-        .register_action(
-            |workspace: &mut Workspace,
              _: &terminal_panel::ToggleFocus,
              window: &mut Window,
              cx: &mut Context<Workspace>| {
@@ -1388,6 +1387,16 @@ fn register_actions(
 
     #[cfg(not(target_os = "windows"))]
     workspace.register_action(install_cli);
+
+    #[cfg(feature = "collab")]
+    workspace.register_action(
+        |workspace: &mut Workspace,
+         _: &collab_ui::collab_panel::ToggleFocus,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            workspace.toggle_panel_focus::<collab_ui::collab_panel::CollabPanel>(window, cx);
+        },
+    );
 
     if workspace.project().read(cx).is_via_remote_server() {
         workspace.register_action({
@@ -2370,6 +2379,32 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
 }
 
+/// Loads a built-in keymap. Builds without `collab` lack the collab actions that
+/// the default keymaps bind, so partial failures are tolerated there.
+#[cfg(feature = "collab")]
+fn load_builtin_keymap(
+    asset_path: &str,
+    source: Option<KeybindSource>,
+    cx: &App,
+) -> anyhow::Result<Vec<KeyBinding>> {
+    KeymapFile::load_asset(asset_path, source, cx)
+}
+
+#[cfg(not(feature = "collab"))]
+fn load_builtin_keymap(
+    asset_path: &str,
+    source: Option<KeybindSource>,
+    cx: &App,
+) -> anyhow::Result<Vec<KeyBinding>> {
+    let mut key_bindings = KeymapFile::load_asset_allow_partial_failure(asset_path, cx)?;
+    if let Some(source) = source {
+        for key_binding in &mut key_bindings {
+            key_binding.set_meta(source.meta());
+        }
+    }
+    Ok(key_bindings)
+}
+
 pub fn load_default_keymap(cx: &mut App) {
     let base_keymap = *BaseKeymap::get_global(cx);
     if base_keymap == BaseKeymap::None {
@@ -2377,26 +2412,26 @@ pub fn load_default_keymap(cx: &mut App) {
     }
 
     cx.bind_keys(filter_disabled_ai_bindings(
-        KeymapFile::load_asset(DEFAULT_KEYMAP_PATH, Some(KeybindSource::Default), cx).unwrap(),
+        load_builtin_keymap(DEFAULT_KEYMAP_PATH, Some(KeybindSource::Default), cx).unwrap(),
         cx,
     ));
 
     if let Some(asset_path) = base_keymap.asset_path() {
         cx.bind_keys(filter_disabled_ai_bindings(
-            KeymapFile::load_asset(asset_path, Some(KeybindSource::Base), cx).unwrap(),
+            load_builtin_keymap(asset_path, Some(KeybindSource::Base), cx).unwrap(),
             cx,
         ));
     }
 
     if VimModeSetting::get_global(cx).0 || vim_mode_setting::HelixModeSetting::get_global(cx).0 {
         cx.bind_keys(filter_disabled_ai_bindings(
-            KeymapFile::load_asset(VIM_KEYMAP_PATH, Some(KeybindSource::Vim), cx).unwrap(),
+            load_builtin_keymap(VIM_KEYMAP_PATH, Some(KeybindSource::Vim), cx).unwrap(),
             cx,
         ));
     }
 
     cx.bind_keys(
-        KeymapFile::load_asset(
+        load_builtin_keymap(
             SPECIFIC_OVERRIDES_KEYMAP_PATH,
             Some(KeybindSource::Default),
             cx,
@@ -6411,6 +6446,12 @@ mod tests {
                 "zed_predict_onboarding",
                 "zeta",
             ];
+
+            #[cfg(not(feature = "collab"))]
+            let expected_namespaces: Vec<&str> = expected_namespaces
+                .into_iter()
+                .filter(|namespace| !["channel_modal", "collab_panel"].contains(namespace))
+                .collect();
             assert_eq!(
                 all_namespaces,
                 expected_namespaces
@@ -6590,14 +6631,19 @@ mod tests {
             AppState::set_global(app_state.clone(), cx);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             audio::init(cx);
+            #[cfg(feature = "collab")]
             channel::init(&app_state.client, app_state.user_store.clone(), cx);
+            #[cfg(feature = "collab")]
             call::init(app_state.client.clone(), app_state.user_store.clone(), cx);
             notifications::init(app_state.client.clone(), app_state.user_store.clone(), cx);
             workspace::init(app_state.clone(), cx);
             release_channel::init(Version::new(0, 0, 0), cx);
             command_palette::init(cx);
             editor::init(cx);
+            #[cfg(feature = "collab")]
             collab_ui::init(&app_state, cx);
+            #[cfg(not(feature = "collab"))]
+            title_bar::init(cx);
             git_ui::init(cx);
             project_panel::init(cx);
             outline_panel::init(cx);
