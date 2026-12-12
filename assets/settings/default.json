@@ -1754,7 +1754,7 @@
     "anthropic_retention": false,
     // Where telemetry events are sent when `metrics` is true: "zed" or "none".
     // With "none" events are only written to the local telemetry log.
-    "sink": "zed",
+    "sink": "none",
     // With the "zed" sink, POST events to this URL instead of Zed's telemetry
     // endpoint. Must be https, or http on a loopback address.
     "endpoint": null,
