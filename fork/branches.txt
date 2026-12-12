@@ -4,6 +4,8 @@ fork/decouple              L  dev,macports  -
 fork/no-collab             U  dev,macports  -
 fork/decouple-collab       L  dev,macports  fork/no-collab
 feat/telemetry-sink        U  dev  -
+feat/telemetry-otlp        L  dev  feat/telemetry-sink
+fork/decouple-telemetry    L  dev  feat/telemetry-sink
 feat/extension-on-request  U  dev,macports  -
 fork/decouple-extensions   L  dev,macports  feat/extension-on-request
 feat/extension-registries  L  dev,macports  feat/extension-on-request
