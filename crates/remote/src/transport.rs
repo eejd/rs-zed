@@ -11,6 +11,7 @@ use futures::{
     channel::mpsc::{Sender, UnboundedReceiver, UnboundedSender},
 };
 use gpui::{AppContext as _, AsyncApp, Task};
+use release_channel::{AppCommitSha, ReleaseChannel};
 use rpc::proto::Envelope;
 use util::command::Child;
 
@@ -19,6 +20,19 @@ pub mod docker;
 pub mod mock;
 pub mod ssh;
 pub mod wsl;
+
+/// Suffix appended to the remote server's file name so that a client never
+/// reuses a server uploaded by a different build of the same version.
+fn commit_sha_file_suffix(release_channel: ReleaseChannel, cx: &mut AsyncApp) -> String {
+    match release_channel {
+        // Dev builds always upload; nightly names already include the commit.
+        ReleaseChannel::Dev | ReleaseChannel::Nightly => String::new(),
+        _ => cx
+            .update(|cx| AppCommitSha::try_global(cx))
+            .map(|sha| format!("-{}", sha.short()))
+            .unwrap_or_default(),
+    }
+}
 
 /// Parses the output of `uname -sm` to determine the remote platform.
 /// Takes the last line to skip possible shell initialization output.
