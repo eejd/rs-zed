@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Asserts that the extension compatibility surface of a ref equals upstream's (fork/PLAN.md 6.4):
+# SchemaVersion::CURRENT, schema_version_range, wasm_api_version_range, and the WIT API files.
+#
+#   script/fork-check-ext-compat [REF]     REF defaults to HEAD; compared with $FORK_UPSTREAM/main
+#
+# Exits non-zero and prints the differing part if anything diverges.
+set -euo pipefail
+
+ref="${1:-HEAD}"
+upstream="${FORK_UPSTREAM:-upstream}/main"
+
+manifest=crates/extension/src/extension_manifest.rs
+host=crates/extension_host/src/extension_host.rs
+wit_rs=crates/extension_host/src/wasm_host/wit.rs
+wit_dirs=(crates/extension_api/wit crates/extension_host/src/wasm_host)
+
+show() { git show "$1:$2"; }
+
+# The body of `fn $2` in file $3 at revision $1.
+fn_body() {
+  show "$1" "$3" | awk -v name="$2" '
+    $0 ~ "fn " name "\\(" { on = 1 }
+    on { print }
+    on && /^}/ { exit }'
+}
+
+status=0
+check() { # label, upstream text, ref text
+  if [[ "$2" != "$3" ]]; then
+    echo "DIVERGED: $1"
+    diff <(echo "$2") <(echo "$3") || true
+    status=1
+  else
+    echo "ok: $1"
+  fi
+}
+
+check "SchemaVersion::CURRENT" \
+  "$(show "$upstream" $manifest | grep -E 'pub const CURRENT')" \
+  "$(show "$ref" $manifest | grep -E 'pub const CURRENT')"
+check "schema_version_range" \
+  "$(fn_body "$upstream" schema_version_range $host)" \
+  "$(fn_body "$ref" schema_version_range $host)"
+check "wasm_api_version_range" \
+  "$(fn_body "$upstream" wasm_api_version_range $wit_rs)" \
+  "$(fn_body "$ref" wasm_api_version_range $wit_rs)"
+# Every since_v* WIT file (and the file listing: no new or removed API versions).
+check "WIT files" \
+  "$(git ls-tree -r "$upstream" -- "${wit_dirs[@]}" | grep -E 'since_v|\.wit$' | sort)" \
+  "$(git ls-tree -r "$ref" -- "${wit_dirs[@]}" | grep -E 'since_v|\.wit$' | sort)"
+
+exit $status

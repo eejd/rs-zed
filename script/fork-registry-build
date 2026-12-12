@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Builds a static extension registry (index.json + archives) from extensions in a checkout of
+# the zed-industries/extensions repository (read-only use; fork/PLAN.md 6.3).
+#
+#   script/fork-registry-build --extensions-repo DIR --output-dir DIR [--base-url URL] [--only id,id,...]
+#
+# Needs the zed-extension and zed-extension-registry binaries (built from crates/extension_cli on
+# feat/extension-registries): set ZED_EXTENSION_BIN_DIR, or build them into ./target/debug.
+# Each extension is packaged with zed-extension (so schema and wasm API ranges are enforced by the
+# same code as upstream), then collected into the registry. Extensions that fail to package are
+# reported and skipped.
+set -euo pipefail
+
+repo="" out="" base_url="" only=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --extensions-repo) repo="$2"; shift 2 ;;
+    --output-dir) out="$2"; shift 2 ;;
+    --base-url) base_url="$2"; shift 2 ;;
+    --only) only="$2"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "$repo" && -n "$out" ]] || { echo "usage: $0 --extensions-repo DIR --output-dir DIR [--base-url URL] [--only ids]" >&2; exit 2; }
+
+bin="${ZED_EXTENSION_BIN_DIR:-target/debug}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/packaged" "$work/scratch"
+
+# extensions.toml is `[id]` tables with `submodule`, optional `path`, and `version`.
+ids=$(python3 - "$repo/extensions.toml" "$only" <<'PY'
+import sys, tomllib
+data = tomllib.load(open(sys.argv[1], "rb"))
+only = {i for i in sys.argv[2].split(",") if i}
+for ext_id, entry in data.items():
+    if not only or ext_id in only:
+        print(ext_id, entry["submodule"], entry.get("path", "."), sep="\t")
+PY
+)
+
+failed=()
+while IFS=$'\t' read -r id submodule path; do
+  [[ -z "$id" ]] && continue
+  echo "== $id"
+  if ! git -C "$repo" submodule update --init --depth 1 -- "$submodule" >/dev/null 2>&1; then
+    echo "   cannot check out $submodule" >&2; failed+=("$id"); continue
+  fi
+  mkdir -p "$work/packaged/$id"
+  if ! "$bin/zed-extension" --source-dir "$repo/$submodule/$path" \
+      --output-dir "$work/packaged/$id" --scratch-dir "$work/scratch" >/dev/null 2>"$work/err"; then
+    echo "   packaging failed: $(tail -1 "$work/err")" >&2
+    failed+=("$id"); rm -rf "$work/packaged/$id"; continue
+  fi
+done <<<"$ids"
+
+args=(build --packaged-dir "$work/packaged" --output-dir "$out" --extensions-toml "$repo/extensions.toml")
+[[ -n "$base_url" ]] && args+=(--base-url "$base_url")
+"$bin/zed-extension-registry" "${args[@]}"
+((${#failed[@]} == 0)) || echo "skipped: ${failed[*]}" >&2
