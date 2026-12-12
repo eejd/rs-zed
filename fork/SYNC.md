@@ -36,6 +36,7 @@ When upstream tags a new stable `vX.Y.Z` (see `check`): `script/fork-sync rebuil
 ## Conflict log
 (Append: date, branch, file, cause, resolution. Empty at creation.)
 - 2026-12-12, target/dev rebuild, merging `feat/extension-registries`, `assets/settings/default.json`: both it and `fork/decouple-extensions` (D-08) edit the `check_extensions_on_startup` hunk (the latter flips it to `false`, the former inserts `extension_registries` below it). Resolution: keep `false`, keep the `extension_registries` block. Recorded by rerere.
+- 2026-12-12, target/dev rebuild, merging `feat/telemetry-sink`, `crates/client/src/telemetry.rs`: `fork/decouple` changed the test import to `use gpui::{BorrowAppContext, TestAppContext}` and the sink branch to `BorrowAppContext as _` on the same line. Resolution: keep the `fork/decouple` line. Recorded by rerere. The later merge of `feat/extension-registries` re-hit the earlier `default.json` conflict and rerere replayed it.
 
 ## Upstream contact policy (owner rule, 2026-12-11)
 **All work is fork-only.** Nothing is pushed, PR'd, commented, or filed against `zed-industries/zed` (the `upstream` remote) unless it is a proposed fix or feature PR that has been tested locally **and** explicitly approved by the human owner for that specific PR. No issues, comments, reactions, or review activity upstream by agents or scripts.
