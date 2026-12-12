@@ -199,6 +199,8 @@ StaticIndexRegistry { index_url } // one JSON index (ExtensionMetadata[] + per-v
 5. Packaging: the port builds `-p remote_server` for the host arch (separate invocation as upstream does, "prevent feature unification", `bundle-mac:115`) and installs it into the bundle. O3 decides whether to add x86_64-apple-darwin and Linux (musl, `rust-toolchain.toml` already lists `x86_64-unknown-linux-musl`; upstream cross-builds with zig/xwin, `transport.rs` `RemoteServerBuildMode`). Linux targets from a macOS build host need either `cargo-zigbuild` in the port or CI-produced artifacts [INFERENCE: not tested].
 6. The remote server keeps its own `reqwest` client for language servers on the remote host (not Zed-owned); document this in the network inventory.
 
+Implemented as: setting key `allow_remote_server_download` (top-level, since `RemoteSettingsContent` is flattened; not `remote.*`), enforced in both `remote_connection` delegates; skew protection is the short commit sha in the remote file name (a differing build never matches the reuse check) rather than comparing `version` output. On `dev` builds the existing "ZED_BUILD_REMOTE_SERVER is not set" bail precedes the download branch, so the disabled-download error is reachable on non-dev channels only.
+
 Verification: unit test for search order and for "download disabled" error; integration: connect to a localhost SSH target and a Linux container with the network blocked at the client except the SSH port.
 
 ## 8. WS8 `fork/ai-local-first`

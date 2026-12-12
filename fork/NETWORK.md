@@ -39,6 +39,10 @@ Session: 340 s, startup only, folder with two files open, no UI interaction (no 
 
 So the harness does observe Zed-owned traffic when upstream defaults are on (telemetry event flushes and extension registry calls), and that traffic is absent with the fork defaults.
 
+## Remote development (WS6, `feat/remote-server-bundled`)
+- Server upload uses the bundled binary (`$ZED_REMOTE_SERVER_DIR`, `<exe>/../Resources/remote-server`, `<exe>/../libexec/<name>/remote-server`, build-time `REMOTE_SERVER_DIR`); downloading from the release server (`cloud.zed.dev`) happens only with `allow_remote_server_download: true` (default false in the fork).
+- The remote server keeps its own `reqwest` client for language-server and tool downloads on the remote host; that traffic originates on the remote machine, not from Zed-owned services.
+
 ## Limits of this evidence
 - Debug build on channel `dev`: update polling and the crash handler are off on `dev` regardless (`release_channel/src/lib.rs:201`, `client/src/telemetry.rs:99-103`); stable-channel behavior needs a stable build (use `ZED_RELEASE_CHANNEL`/`RELEASE_CHANNEL` at compile time) and is covered by `auto_update=false` and `ZED_UPDATE_EXPLANATION` rather than by this run.
 - Only startup was exercised. Not yet covered: agent panel with a local model, extensions page opened, SSH remote connect, sign-in click (hidden by D-07), language-server downloads when opening real projects (expected to go to GitHub/upstream hosts, not Zed-owned).
