@@ -548,6 +548,23 @@ impl settings::Settings for TelemetrySettings {
     }
 }
 
+/// Where telemetry events go. Kept apart from [`TelemetrySettings`] so that one stays `Copy`.
+#[derive(Clone, Debug, PartialEq, Eq, RegisterSetting)]
+pub struct TelemetrySinkSettings {
+    pub sink: settings::TelemetrySink,
+    pub endpoint: Option<String>,
+}
+
+impl settings::Settings for TelemetrySinkSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let telemetry = content.telemetry.as_ref().unwrap();
+        Self {
+            sink: telemetry.sink.unwrap_or_default(),
+            endpoint: telemetry.endpoint.clone(),
+        }
+    }
+}
+
 impl Client {
     pub fn new(
         clock: Arc<dyn SystemClock>,

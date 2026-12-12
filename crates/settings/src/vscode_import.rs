@@ -920,6 +920,8 @@ impl VsCodeSettings {
                 metrics: Some(metrics),
                 diagnostics: Some(diagnostics),
                 anthropic_retention: None,
+                sink: None,
+                endpoint: None,
             })
         })
     }

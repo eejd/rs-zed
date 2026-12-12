@@ -1,13 +1,14 @@
 mod event_coalescer;
+pub mod sink;
 
-use crate::TelemetrySettings;
+use crate::{TelemetrySettings, TelemetrySinkSettings};
 use anyhow::{Context as _, Result};
 use clock::SystemClock;
 use fs::Fs;
 use futures::channel::mpsc;
 use futures::{Future, StreamExt};
 use gpui::{App, AppContext as _, BackgroundExecutor, Task};
-use http_client::{self, AsyncBody, HttpClient, HttpClientWithUrl, Method, Request};
+use http_client::{self, HttpClientWithUrl};
 use parking_lot::Mutex;
 use regex::Regex;
 use release_channel::ReleaseChannel;
@@ -45,6 +46,7 @@ pub struct Telemetry {
 
 struct TelemetryState {
     settings: TelemetrySettings,
+    sink_settings: TelemetrySinkSettings,
     system_id: Option<Arc<str>>,       // Per system
     installation_id: Option<Arc<str>>, // Per app installation (different for dev, nightly, preview, and stable)
     session_id: Option<String>,        // Per app launch
@@ -234,6 +236,7 @@ impl Telemetry {
     ) -> Arc<Self> {
         let state = Arc::new(Mutex::new(TelemetryState {
             settings: *TelemetrySettings::get_global(cx),
+            sink_settings: TelemetrySinkSettings::get_global(cx).clone(),
             architecture: env::consts::ARCH,
             release_channel: ReleaseChannel::try_global(cx),
             system_id: None,
@@ -276,6 +279,7 @@ impl Telemetry {
             move |cx| {
                 let mut state = state.lock();
                 state.settings = *TelemetrySettings::get_global(cx);
+                state.sink_settings = TelemetrySinkSettings::get_global(cx).clone();
             }
         })
         .detach();
@@ -655,31 +659,8 @@ impl Telemetry {
         self.state.lock().is_staff
     }
 
-    fn build_request(
-        self: &Arc<Self>,
-        // We take in the JSON bytes buffer so we can reuse the existing allocation.
-        mut json_bytes: Vec<u8>,
-        event_request: &EventRequestBody,
-    ) -> Result<Request<AsyncBody>> {
-        json_bytes.clear();
-        serde_json::to_writer(&mut json_bytes, event_request)?;
-
-        let checksum = calculate_json_checksum(&json_bytes).unwrap_or_default();
-
-        Ok(Request::builder()
-            .method(Method::POST)
-            .uri(
-                self.http_client
-                    .build_zed_api_url("/telemetry/events", &[])?
-                    .as_ref(),
-            )
-            .header("Content-Type", "application/json")
-            .header("x-zed-checksum", checksum)
-            .body(json_bytes.into())?)
-    }
-
     pub async fn flush_events_inner(self: &Arc<Self>) -> Result<()> {
-        let (json_bytes, request_body) = {
+        let (sink, request_body) = {
             let mut state = self.state.lock();
             state.first_event_date_time = None;
             let events = mem::take(&mut state.events_queue);
@@ -688,9 +669,8 @@ impl Telemetry {
                 return Ok(());
             }
 
-            let mut json_bytes = Vec::new();
-
             if let Some(file) = &mut state.log_file {
+                let mut json_bytes = Vec::new();
                 for event in &events {
                     json_bytes.clear();
                     serde_json::to_writer(&mut json_bytes, event)?;
@@ -699,8 +679,9 @@ impl Telemetry {
                 }
             }
 
+            let sink = sink::sink_for_settings(&state.sink_settings, &self.http_client);
             (
-                json_bytes,
+                sink,
                 EventRequestBody {
                     system_id: state.system_id.as_deref().map(Into::into),
                     installation_id: state.installation_id.as_deref().map(Into::into),
@@ -721,13 +702,11 @@ impl Telemetry {
             )
         };
 
-        let request = self.build_request(json_bytes, &request_body)?;
-        let response = self.http_client.send(request).await?;
-        if response.status() != 200 {
-            log::error!("Failed to send events: HTTP {:?}", response.status());
-        }
-
-        anyhow::Ok(())
+        // Without a sink the events were already written to the local log and are dropped.
+        let Some(sink) = sink else {
+            return Ok(());
+        };
+        sink.send(request_body).await
     }
 
     pub fn flush_events(self: &Arc<Self>) -> Task<()> {
@@ -759,7 +738,7 @@ mod tests {
     use super::*;
     use clock::FakeSystemClock;
 
-    use gpui::TestAppContext;
+    use gpui::{BorrowAppContext as _, TestAppContext};
     use http_client::FakeHttpClient;
     use std::collections::HashMap;
     use telemetry_events::FlexibleEvent;
@@ -1080,6 +1059,119 @@ mod tests {
     // TODO:
     // Test settings
     // Update FakeHTTPClient to keep track of the number of requests and assert on it
+
+    fn set_sink(sink: settings::TelemetrySink, endpoint: Option<&str>, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let telemetry = content.telemetry.get_or_insert_default();
+                    telemetry.metrics = Some(true);
+                    telemetry.sink = Some(sink);
+                    telemetry.endpoint = endpoint.map(str::to_owned);
+                });
+            });
+        });
+    }
+
+    /// Reports one event and flushes; returns the URIs requested and the bodies posted.
+    async fn flush_one_event(cx: &mut TestAppContext) -> (Arc<Telemetry>, Vec<(String, String)>) {
+        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let http = FakeHttpClient::create({
+            let requests = requests.clone();
+            move |request| {
+                let requests = requests.clone();
+                async move {
+                    let uri = request.uri().to_string();
+                    let mut body = String::new();
+                    futures::AsyncReadExt::read_to_string(&mut request.into_body(), &mut body)
+                        .await
+                        .ok();
+                    requests.lock().push((uri, body));
+                    Ok(http_client::Response::builder()
+                        .status(200)
+                        .body("".into())?)
+                }
+            }
+        });
+        let telemetry = cx.update(|cx| {
+            let telemetry = Telemetry::new(Arc::new(FakeSystemClock::new()), http, cx);
+            telemetry.start(
+                Some("system".into()),
+                Some("install".into()),
+                "session".into(),
+                cx,
+            );
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "sink_test".into(),
+                event_properties: HashMap::new(),
+            }));
+            telemetry
+        });
+        assert_eq!(telemetry.state.lock().events_queue.len(), 1);
+        telemetry.flush_events_inner().await.unwrap();
+        assert!(
+            telemetry.state.lock().events_queue.is_empty(),
+            "a flush always empties the queue"
+        );
+        let requests = requests.lock().clone();
+        (telemetry, requests)
+    }
+
+    #[gpui::test]
+    async fn test_default_sink_posts_to_the_zed_telemetry_api(cx: &mut TestAppContext) {
+        init_test(cx);
+        set_sink(settings::TelemetrySink::Zed, None, cx);
+        let (_telemetry, requests) = flush_one_event(cx).await;
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests[0].0.contains("/telemetry/events"), "{requests:?}");
+        assert!(requests[0].1.contains("sink_test"));
+    }
+
+    #[gpui::test]
+    async fn test_none_sink_sends_nothing_even_with_metrics_enabled(cx: &mut TestAppContext) {
+        init_test(cx);
+        set_sink(settings::TelemetrySink::None, None, cx);
+        let (_telemetry, requests) = flush_one_event(cx).await;
+        assert!(requests.is_empty(), "{requests:?}");
+    }
+
+    #[gpui::test]
+    async fn test_configured_endpoint_replaces_the_zed_api_url(cx: &mut TestAppContext) {
+        init_test(cx);
+        set_sink(
+            settings::TelemetrySink::Zed,
+            Some("http://127.0.0.1:4318/ingest"),
+            cx,
+        );
+        let (_telemetry, requests) = flush_one_event(cx).await;
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].0, "http://127.0.0.1:4318/ingest");
+        assert!(requests[0].1.contains("sink_test"));
+    }
+
+    #[gpui::test]
+    async fn test_unusable_endpoint_sends_nothing_rather_than_falling_back(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        for endpoint in ["http://example.org/ingest", "ftp://127.0.0.1/", "not a url"] {
+            set_sink(settings::TelemetrySink::Zed, Some(endpoint), cx);
+            let (_telemetry, requests) = flush_one_event(cx).await;
+            assert!(requests.is_empty(), "{endpoint}: {requests:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn test_endpoint_must_be_https_or_loopback(_cx: &mut TestAppContext) {
+        let allowed = |url: &str| sink::is_allowed_endpoint(&url.parse().unwrap());
+        assert!(allowed("https://collector.example.org/v1/logs"));
+        assert!(allowed("http://localhost:4318/"));
+        assert!(allowed("http://127.0.0.1:4318/"));
+        assert!(allowed("http://[::1]:4318/"));
+        assert!(!allowed("http://collector.example.org/"));
+        assert!(!allowed("http://127.0.0.1.example.org/"));
+        assert!(!allowed("ftp://localhost/"));
+    }
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {

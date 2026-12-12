@@ -5521,7 +5521,9 @@ List of `integer` column numbers
   "telemetry": {
     "diagnostics": true,
     "metrics": true,
-    "anthropic_retention": false
+    "anthropic_retention": false,
+    "sink": "zed",
+    "endpoint": null
   }
 }
 ```
@@ -5547,6 +5549,26 @@ List of `integer` column numbers
 **Options**
 
 `boolean` values
+
+### Sink
+
+- Description: Where queued telemetry events (see `metrics`) are sent. With `none`, events are written to the local telemetry log and then dropped, so nothing leaves the machine.
+- Setting: `sink`
+- Default: `"zed"`
+
+**Options**
+
+`"zed"` or `"none"`
+
+### Endpoint
+
+- Description: With the `zed` sink, the URL that events are POSTed to instead of Zed's telemetry endpoint. It must be `https`, or `http` on a loopback address; any other value is refused and nothing is sent.
+- Setting: `endpoint`
+- Default: `null`
+
+**Options**
+
+A URL string, or `null`
 
 ### Anthropic Retention {#telemetry-anthropic-retention}
 
