@@ -48,6 +48,8 @@ struct ExtensionCardDetails {
     repository_url: Option<SharedString>,
     repository_icon: IconName,
     provided_features: Vec<&'static str>,
+    /// The registry this card's extension comes from, when not the default one.
+    registry: Option<Arc<str>>,
     source: ExtensionCardSource,
 }
 
@@ -139,6 +141,7 @@ impl ExtensionCard {
             repository_url: extension.repository.clone().map(Into::into),
             repository_icon: IconName::Link,
             provided_features: provided_feature_labels(extension.provides()),
+            registry: None,
             source: match kind {
                 LocalExtensionKind::Dev => ExtensionCardSource::Dev,
                 LocalExtensionKind::Installed => ExtensionCardSource::Installed,
@@ -163,6 +166,7 @@ impl ExtensionCard {
             repository_url: Some(extension.manifest.repository.clone().into()),
             repository_icon: IconName::Link,
             provided_features: provided_feature_labels(extension.manifest.provides.iter().copied()),
+            registry: extension.registry.clone(),
             source: ExtensionCardSource::Remote {
                 state,
                 download_count: extension.download_count,
@@ -283,7 +287,7 @@ impl ExtensionCard {
         }
     }
 
-    fn install_button(extension_id: &Arc<str>) -> Button {
+    fn install_button(extension_id: &Arc<str>, registry: Option<Arc<str>>) -> Button {
         Button::new(
             Self::button_id(extension_id, ExtensionOperation::Install),
             "Install",
@@ -299,7 +303,7 @@ impl ExtensionCard {
             move |_, _, cx| {
                 telemetry::event!("Extension Installed");
                 ExtensionStore::global(cx).update(cx, |store, cx| {
-                    store.install_latest_extension(extension_id.clone(), cx)
+                    store.install_latest_extension_from(extension_id.clone(), registry.clone(), cx)
                 });
             }
         })
@@ -320,7 +324,10 @@ impl ExtensionCard {
                 return [
                     None,
                     None,
-                    Some(Self::install_button(&extension.id).disabled(true)),
+                    Some(
+                        Self::install_button(&extension.id, extension.registry.clone())
+                            .disabled(true),
+                    ),
                 ];
             }
             PublishedExtensionState::Store(status) => status,
@@ -330,7 +337,10 @@ impl ExtensionCard {
             ExtensionStatus::NotInstalled | ExtensionStatus::Installing => [
                 None,
                 None,
-                Some(Self::install_button(&extension.id).disabled(Self::disables_actions(status))),
+                Some(
+                    Self::install_button(&extension.id, extension.registry.clone())
+                        .disabled(Self::disables_actions(status)),
+                ),
             ],
             ExtensionStatus::Upgrading | ExtensionStatus::Removing => {
                 let uninstall = Self::uninstall_button(&extension.id, false)
@@ -380,11 +390,17 @@ impl ExtensionCard {
                     .on_click({
                         let extension_id = extension.id.clone();
                         let version = extension.manifest.version.clone();
+                        let registry = extension.registry.clone();
                         move |_, _, cx| {
                             telemetry::event!("Extension Installed", extension_id, version);
                             ExtensionStore::global(cx).update(cx, |store, cx| {
                                 store
-                                    .upgrade_extension(extension_id.clone(), version.clone(), cx)
+                                    .upgrade_extension(
+                                        extension_id.clone(),
+                                        version.clone(),
+                                        registry.clone(),
+                                        cx,
+                                    )
                                     .detach_and_log_err(cx)
                             });
                         }
@@ -472,6 +488,7 @@ impl Component for ExtensionCard {
                 },
                 published_at: Default::default(),
                 download_count,
+                registry: None,
             }
         }
 
@@ -607,6 +624,7 @@ impl RenderOnce for ExtensionCard {
             repository_url,
             repository_icon,
             provided_features,
+            registry,
             source,
         } = details;
         let installed_version = source.installed_version(&version);
@@ -679,13 +697,23 @@ impl RenderOnce for ExtensionCard {
                                 .color(Color::Default)
                                 .truncate()
                         }))
-                        .children(download_count.map(|download_count| {
-                            Label::new(format!(
-                                "Downloads: {}",
-                                format_number_with_commas(u128::from(download_count))
-                            ))
-                            .size(LabelSize::Small)
-                        })),
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap_2()
+                                .children(registry.map(|registry| {
+                                    Label::new(format!("Registry: {registry}"))
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                }))
+                                .children(download_count.map(|download_count| {
+                                    Label::new(format!(
+                                        "Downloads: {}",
+                                        format_number_with_commas(u128::from(download_count))
+                                    ))
+                                    .size(LabelSize::Small)
+                                })),
+                        ),
                 )
                 .child(
                     h_flex()

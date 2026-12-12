@@ -1,6 +1,7 @@
 mod capability_granter;
 pub mod extension_settings;
 pub mod headless_host;
+pub mod registry;
 pub mod wasm_host;
 
 #[cfg(test)]
@@ -10,7 +11,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use async_compression::futures::bufread::GzipDecoder;
 use async_tar::Archive;
 use client::{Client, proto, telemetry::Telemetry};
-use cloud_api_types::{ExtensionMetadata, ExtensionProvides, GetExtensionsResponse};
+use cloud_api_types::{ExtensionMetadata, ExtensionProvides};
 use collections::{BTreeMap, BTreeSet, FxHashSet, HashMap, HashSet, btree_map};
 pub use extension::ExtensionManifest;
 use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
@@ -34,7 +35,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, EventEmitter, Global, Subscription,
     Task, TaskExt, UpdateGlobal as _, WeakEntity, actions,
 };
-use http_client::{AsyncBody, HttpClient, HttpClientWithUrl};
+use http_client::{HttpClient, HttpClientWithUrl};
 use language::{
     LanguageConfig, LanguageMatcher, LanguageName, LanguageQueries, LoadedLanguage, QueryFile,
     QueryFileContents, QueryFiles, Rope,
@@ -57,15 +58,11 @@ use std::{
     time::{Duration, Instant},
 };
 use task::TaskTemplates;
-use url::Url;
 use util::{
     PathExt, ResultExt,
     paths::{PathStyle, RemotePathBuf},
 };
-use wasm_host::{
-    WasmExtension, WasmHost,
-    wit::{is_supported_wasm_api_version, wasm_api_version_range},
-};
+use wasm_host::{WasmExtension, WasmHost, wit::is_supported_wasm_api_version};
 
 pub use extension::{
     ExtensionLibraryKind, GrammarManifestEntry, OldExtensionManifest, SchemaVersion,
@@ -73,6 +70,10 @@ pub use extension::{
 pub use extension_settings::ExtensionSettings;
 
 use crate::headless_host::hash_directory_contents;
+use crate::registry::{
+    DEFAULT_REGISTRY_ID, ExtensionDownload, ExtensionRegistry, build_registries, merge_by_priority,
+    verify_sha256,
+};
 
 pub const RELOAD_DEBOUNCE_DURATION: Duration = Duration::from_millis(200);
 const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
@@ -151,6 +152,122 @@ pub fn is_version_compatible(
     }
 
     true
+}
+
+/// File in an installed extension's directory recording the registry it came from.
+const REGISTRY_ORIGIN_FILE: &str = ".registry";
+
+/// Combines per-registry results (in the order of `registries`) into one list. A failing
+/// registry is skipped as long as another one answered.
+fn merge_registry_results(
+    registries: &[Arc<dyn ExtensionRegistry>],
+    results: Vec<Result<Vec<ExtensionMetadata>>>,
+    by_version: bool,
+) -> Result<Vec<ExtensionMetadata>> {
+    let mut successes = Vec::new();
+    let mut first_error = None;
+    for (registry, result) in registries.iter().zip(results) {
+        match result {
+            Ok(extensions) => successes.push(extensions),
+            Err(error) => {
+                log::error!("extension registry {} failed: {error:#}", registry.id());
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if successes.is_empty()
+        && let Some(error) = first_error
+    {
+        return Err(error);
+    }
+    let mut merged = merge_by_priority(successes, by_version);
+    merged.retain(|extension| !SUPPRESSED_EXTENSIONS.contains(extension.id.as_ref()));
+    Ok(merged)
+}
+
+async fn download_and_unpack_extension(
+    http_client: Arc<HttpClientWithUrl>,
+    fs: Arc<dyn Fs>,
+    download: ExtensionDownload,
+    extension_dir: PathBuf,
+    staging_dir: PathBuf,
+    origin: Option<Arc<str>>,
+) -> Result<()> {
+    let mut response = http_client
+        .get(download.url.as_ref(), Default::default(), true)
+        .await
+        .context("downloading extension")?;
+
+    let content_length = response
+        .headers()
+        .get(http_client::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
+
+    let mut body = BufReader::new(response.body_mut());
+    let mut tar_gz_bytes = Vec::new();
+    body.read_to_end(&mut tar_gz_bytes).await?;
+
+    if let Some(content_length) = content_length {
+        let actual_len = tar_gz_bytes.len();
+        if content_length != actual_len {
+            bail!(
+                "downloaded extension size {actual_len} \
+                does not match content length {content_length}"
+            );
+        }
+    }
+
+    if let Some(sha256) = &download.sha256 {
+        verify_sha256(&tar_gz_bytes, sha256)?;
+    }
+
+    let decompressed_bytes = GzipDecoder::new(BufReader::new(tar_gz_bytes.as_slice()));
+    let archive = Archive::new(decompressed_bytes);
+
+    let remove_dir = || {
+        fs.remove_dir(
+            &extension_dir,
+            RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: true,
+            },
+        )
+    };
+    let write_origin = async |dir: &Path| -> Result<()> {
+        if let Some(origin) = &origin {
+            fs.write(&dir.join(REGISTRY_ORIGIN_FILE), origin.as_bytes())
+                .await?;
+        }
+        Ok(())
+    };
+
+    let temp_dir = fs
+        .create_dir(&staging_dir)
+        .await
+        .and_then(|()| tempfile::tempdir_in(&staging_dir).map_err(Into::into));
+
+    match temp_dir {
+        Ok(temp_dir) => {
+            archive.unpack(temp_dir.path()).await?;
+            write_origin(temp_dir.path()).await?;
+            remove_dir().await?;
+            fs.rename(
+                temp_dir.path(),
+                &extension_dir,
+                RenameOptions {
+                    overwrite: true,
+                    ignore_if_exists: true,
+                    create_parents: true,
+                },
+            )
+            .await
+        }
+        Err(_) => {
+            remove_dir().await?;
+            archive.unpack(&extension_dir).await?;
+            write_origin(&extension_dir).await
+        }
+    }
 }
 
 pub struct ExtensionStore {
@@ -283,6 +400,10 @@ impl RemoteSyncExtensions {
 pub struct ExtensionIndexEntry {
     pub manifest: Arc<ExtensionManifest>,
     pub dev: bool,
+    /// The id of the registry the extension was installed from; `None` for the
+    /// default registry (and for installs that predate registries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<Arc<str>>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
@@ -669,76 +790,89 @@ impl ExtensionStore {
         Some((icon_theme_path, icons_root_path))
     }
 
+    /// The registries to use, in priority order.
+    fn registries(&self, cx: &App) -> Vec<Arc<dyn ExtensionRegistry>> {
+        build_registries(
+            &ExtensionSettings::get_global(cx).registries,
+            self.http_client.clone(),
+            ReleaseChannel::global(cx),
+        )
+    }
+
     pub fn fetch_extensions(
         &self,
         search: Option<&str>,
         provides_filter: Option<&BTreeSet<ExtensionProvides>>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        let version = SchemaVersion::CURRENT.to_string();
-        let mut query = vec![("max_schema_version", version.as_str())];
-        if let Some(search) = search {
-            query.push(("filter", search));
-        }
-
-        let provides_filter = provides_filter.map(|provides_filter| {
-            provides_filter
-                .iter()
-                .map(|provides| provides.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        });
-        if let Some(provides_filter) = provides_filter.as_deref() {
-            query.push(("provides", provides_filter));
-        }
-
-        self.fetch_extensions_from_api("/extensions", &query, cx)
+        let registries = self.registries(cx);
+        let search = search.map(str::to_owned);
+        let provides_filter = provides_filter.cloned();
+        cx.spawn(async move |_, _| {
+            let results = join_all(
+                registries
+                    .iter()
+                    .map(|registry| registry.list(search.as_deref(), provides_filter.as_ref())),
+            )
+            .await;
+            merge_registry_results(&registries, results, false)
+        })
     }
 
     pub fn fetch_extensions_with_update_available(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        let schema_versions = schema_version_range();
-        let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
+        let registries = self.registries(cx);
         let extension_settings = ExtensionSettings::get_global(cx);
-        let extension_ids = self
+        // Each registry is only asked about the extensions installed from it.
+        let installed = self
             .extension_index
             .extensions
             .iter()
             .filter(|(id, entry)| !entry.dev && extension_settings.should_auto_update(id))
-            .map(|(id, _)| id.as_ref())
-            .collect::<Vec<_>>()
-            .join(",");
-        let task = self.fetch_extensions_from_api(
-            "/extensions/updates",
-            &[
-                ("min_schema_version", &schema_versions.start().to_string()),
-                ("max_schema_version", &schema_versions.end().to_string()),
-                (
-                    "min_wasm_api_version",
-                    &wasm_api_versions.start().to_string(),
-                ),
-                ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-                ("ids", &extension_ids),
-            ],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            let extensions = task.await?;
-            this.update(cx, |this, _cx| {
-                extensions
-                    .into_iter()
-                    .filter(|extension| {
-                        this.extension_index
-                            .extensions
-                            .get(&extension.id)
-                            .is_none_or(|installed_extension| {
-                                installed_extension.manifest.version != extension.manifest.version
-                            })
+            .map(|(id, entry)| (id.clone(), entry.registry.clone()))
+            .collect::<Vec<_>>();
+        let installed_versions = self
+            .extension_index
+            .extensions
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.manifest.version.clone()))
+            .collect::<HashMap<_, _>>();
+        cx.spawn(async move |_, _| {
+            let registries = registries
+                .into_iter()
+                .filter_map(|registry| {
+                    let ids = installed
+                        .iter()
+                        .filter(|(_, origin)| {
+                            origin.as_deref().unwrap_or(DEFAULT_REGISTRY_ID)
+                                == registry.id().as_ref()
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect::<Vec<_>>();
+                    (!ids.is_empty()).then_some((registry, ids))
+                })
+                .collect::<Vec<_>>();
+            let results = join_all(
+                registries
+                    .iter()
+                    .map(|(registry, ids)| registry.updates(ids)),
+            )
+            .await;
+            let registries = registries
+                .into_iter()
+                .map(|(registry, _)| registry)
+                .collect::<Vec<_>>();
+            let mut extensions = merge_registry_results(&registries, results, false)?;
+            extensions.retain(|extension| {
+                installed_versions
+                    .get(&extension.id)
+                    .is_none_or(|installed_version| {
+                        *installed_version != extension.manifest.version
                     })
-                    .collect()
-            })
+            });
+            Ok(extensions)
         })
     }
 
@@ -747,7 +881,17 @@ impl ExtensionStore {
         extension_id: &str,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        self.fetch_extensions_from_api(&format!("/extensions/{extension_id}"), &[], cx)
+        let registries = self.registries(cx);
+        let extension_id = extension_id.to_owned();
+        cx.spawn(async move |_, _| {
+            let results = join_all(
+                registries
+                    .iter()
+                    .map(|registry| registry.versions(&extension_id)),
+            )
+            .await;
+            merge_registry_results(&registries, results, true)
+        })
     }
 
     /// Installs any extensions that should be included with Zed by default.
@@ -811,7 +955,12 @@ impl ExtensionStore {
                     }
                 }
 
-                Some(this.upgrade_extension(extension.id, extension.manifest.version, cx))
+                Some(this.upgrade_extension(
+                    extension.id,
+                    extension.manifest.version,
+                    extension.registry,
+                    cx,
+                ))
             })?;
 
             if let Some(task) = task {
@@ -821,61 +970,104 @@ impl ExtensionStore {
         anyhow::Ok(())
     }
 
-    fn fetch_extensions_from_api(
-        &self,
-        path: &str,
-        query: &[(&str, &str)],
-        cx: &mut Context<ExtensionStore>,
-    ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        let url = self.http_client.build_zed_api_url(path, query);
-        let http_client = self.http_client.clone();
-        cx.spawn(async move |_, _| {
-            let mut response = http_client
-                .get(url?.as_ref(), AsyncBody::empty(), true)
-                .await?;
-
-            let mut body = Vec::new();
-            response
-                .body_mut()
-                .read_to_end(&mut body)
-                .await
-                .context("error reading extensions")?;
-
-            if response.status().is_client_error() {
-                let text = String::from_utf8_lossy(body.as_slice());
-                bail!(
-                    "status error {}, response: {text:?}",
-                    response.status().as_u16()
-                );
-            }
-
-            let mut response: GetExtensionsResponse = serde_json::from_slice(&body)?;
-
-            response
-                .data
-                .retain(|extension| !SUPPRESSED_EXTENSIONS.contains(extension.id.as_ref()));
-
-            Ok(response.data)
-        })
-    }
-
     pub fn install_extension(
         &mut self,
         extension_id: Arc<str>,
         version: Arc<str>,
+        registry: Option<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
-        self.install_or_upgrade_extension(extension_id, version, ExtensionOperation::Install, cx)
-            .detach_and_log_err(cx);
+        self.install_or_upgrade_extension(
+            extension_id,
+            Some(version),
+            registry,
+            ExtensionOperation::Install,
+            cx,
+        )
+        .detach_and_log_err(cx);
     }
 
-    fn install_or_upgrade_extension_at_endpoint(
+    pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
+        self.install_latest_extension_from(extension_id, None, cx);
+    }
+
+    /// Installs the latest compatible version from `registry`, or from the first
+    /// registry (in priority order) that has the extension if `registry` is `None`.
+    pub fn install_latest_extension_from(
         &mut self,
         extension_id: Arc<str>,
-        url: Url,
+        registry: Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.install_or_upgrade_extension(
+            extension_id,
+            None,
+            registry,
+            ExtensionOperation::Install,
+            cx,
+        )
+        .detach_and_log_err(cx);
+    }
+
+    pub fn upgrade_extension(
+        &mut self,
+        extension_id: Arc<str>,
+        version: Arc<str>,
+        registry: Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.install_or_upgrade_extension(
+            extension_id,
+            Some(version),
+            registry,
+            ExtensionOperation::Upgrade,
+            cx,
+        )
+    }
+
+    /// Downloads an extension and installs it.
+    ///
+    /// `registry` names the registry to use. When `None`, an upgrade uses the registry
+    /// the extension was installed from, and an install tries every registry in priority order.
+    fn install_or_upgrade_extension(
+        &mut self,
+        extension_id: Arc<str>,
+        version: Option<Arc<str>>,
+        registry: Option<Arc<str>>,
         operation: ExtensionOperation,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        log::info!(
+            "installing extension {extension_id} {}",
+            version.as_deref().unwrap_or("latest")
+        );
+
+        let wanted_registry = registry.or_else(|| match operation {
+            ExtensionOperation::Upgrade => Some(
+                self.extension_index
+                    .extensions
+                    .get(&extension_id)
+                    .and_then(|entry| entry.registry.clone())
+                    .unwrap_or_else(|| DEFAULT_REGISTRY_ID.into()),
+            ),
+            _ => None,
+        });
+        let candidates = self
+            .registries(cx)
+            .into_iter()
+            .filter(|candidate| {
+                wanted_registry
+                    .as_ref()
+                    .is_none_or(|wanted| wanted == candidate.id())
+            })
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return Task::ready(Err(anyhow!(
+                "extension registry {} is not configured",
+                wanted_registry.as_deref().unwrap_or("<none>")
+            )));
+        }
+
         let extension_dir = self.installed_dir.join(extension_id.as_ref());
         let staging_dir = self.staging_dir.clone();
         let http_client = self.http_client.clone();
@@ -896,71 +1088,46 @@ impl ExtensionStore {
                 }
             });
 
-            cx.background_spawn(async move {
-                let mut response = http_client
-                    .get(url.as_ref(), Default::default(), true)
+            let mut last_error = None;
+            let mut installed = false;
+            for registry in &candidates {
+                let attempt = async {
+                    let download = registry
+                        .download(&extension_id, version.as_deref())
+                        .await?
+                        .with_context(|| {
+                            format!("registry {} has no extension {extension_id}", registry.id())
+                        })?;
+                    cx.background_spawn(download_and_unpack_extension(
+                        http_client.clone(),
+                        fs.clone(),
+                        download,
+                        extension_dir.clone(),
+                        staging_dir.clone(),
+                        registry.origin(),
+                    ))
                     .await
-                    .context("downloading extension")?;
-
-                let content_length = response
-                    .headers()
-                    .get(http_client::http::header::CONTENT_LENGTH)
-                    .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
-
-                let mut body = BufReader::new(response.body_mut());
-                let mut tar_gz_bytes = Vec::new();
-                body.read_to_end(&mut tar_gz_bytes).await?;
-
-                if let Some(content_length) = content_length {
-                    let actual_len = tar_gz_bytes.len();
-                    if content_length != actual_len {
-                        bail!(
-                            "downloaded extension size {actual_len} \
-                        does not match content length {content_length}"
+                }
+                .await;
+                match attempt {
+                    Ok(()) => {
+                        installed = true;
+                        break;
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "failed to install {extension_id} from registry {}: {error:#}",
+                            registry.id()
                         );
+                        last_error = Some(error);
                     }
                 }
-
-                let decompressed_bytes = GzipDecoder::new(BufReader::new(tar_gz_bytes.as_slice()));
-                let archive = Archive::new(decompressed_bytes);
-
-                let remove_dir = || {
-                    fs.remove_dir(
-                        &extension_dir,
-                        RemoveOptions {
-                            recursive: true,
-                            ignore_if_not_exists: true,
-                        },
-                    )
-                };
-
-                let temp_dir = fs
-                    .create_dir(&staging_dir)
-                    .await
-                    .and_then(|()| tempfile::tempdir_in(&staging_dir).map_err(Into::into));
-
-                match temp_dir {
-                    Ok(temp_dir) => {
-                        archive.unpack(temp_dir.path()).await?;
-                        remove_dir().await?;
-                        fs.rename(
-                            temp_dir.path(),
-                            &extension_dir,
-                            RenameOptions {
-                                overwrite: true,
-                                ignore_if_exists: true,
-                                create_parents: true,
-                            },
-                        )
-                        .await
-                    }
-                    Err(_) => {
-                        remove_dir().await?;
-                        archive.unpack(extension_dir).await.map_err(Into::into)
-                    }
-                }
-            })
-            .await?;
+            }
+            if !installed {
+                return Err(
+                    last_error.unwrap_or_else(|| anyhow!("no extension registry available"))
+                );
+            }
 
             this.update(cx, |this, cx| this.reload(Some(extension_id.clone()), cx))?
                 .await;
@@ -981,71 +1148,6 @@ impl ExtensionStore {
 
             anyhow::Ok(())
         })
-    }
-
-    pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
-        log::info!("installing extension {extension_id} latest version");
-
-        let schema_versions = schema_version_range();
-        let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
-
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/download"),
-                &[
-                    ("min_schema_version", &schema_versions.start().to_string()),
-                    ("max_schema_version", &schema_versions.end().to_string()),
-                    (
-                        "min_wasm_api_version",
-                        &wasm_api_versions.start().to_string(),
-                    ),
-                    ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-                ],
-            )
-            .log_err()
-        else {
-            return;
-        };
-
-        self.install_or_upgrade_extension_at_endpoint(
-            extension_id,
-            url,
-            ExtensionOperation::Install,
-            cx,
-        )
-        .detach_and_log_err(cx);
-    }
-
-    pub fn upgrade_extension(
-        &mut self,
-        extension_id: Arc<str>,
-        version: Arc<str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        self.install_or_upgrade_extension(extension_id, version, ExtensionOperation::Upgrade, cx)
-    }
-
-    fn install_or_upgrade_extension(
-        &mut self,
-        extension_id: Arc<str>,
-        version: Arc<str>,
-        operation: ExtensionOperation,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        log::info!("installing extension {extension_id} {version}");
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/{version}/download"),
-                &[],
-            )
-            .log_err()
-        else {
-            return Task::ready(Ok(()));
-        };
-
-        self.install_or_upgrade_extension_at_endpoint(extension_id, url, operation, cx)
     }
 
     pub fn uninstall_extension(
@@ -1951,11 +2053,23 @@ impl ExtensionStore {
                 .get_or_insert(ExtensionLibraryKind::Rust);
         }
 
+        let registry = if is_dev {
+            None
+        } else {
+            fs.load(&extension_dir.join(REGISTRY_ORIGIN_FILE))
+                .await
+                .ok()
+                .map(|origin| origin.trim().to_owned())
+                .filter(|origin| !origin.is_empty())
+                .map(Arc::<str>::from)
+        };
+
         index.extensions.insert(
             extension_id.clone(),
             ExtensionIndexEntry {
                 dev: is_dev,
                 manifest: Arc::new(extension_manifest),
+                registry,
             },
         );
 

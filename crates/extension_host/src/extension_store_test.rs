@@ -108,6 +108,7 @@ fn remote_sync_entry(id: &str, manifest_body: &str) -> ExtensionIndexEntry {
     );
 
     ExtensionIndexEntry {
+        registry: None,
         manifest: Arc::new(toml::from_str(&manifest).unwrap()),
         dev: false,
     }
@@ -381,6 +382,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             (
                 "zed-ruby".into(),
                 ExtensionIndexEntry {
+                    registry: None,
                     manifest: Arc::new(ExtensionManifest {
                         id: "zed-ruby".into(),
                         name: "Zed Ruby".into(),
@@ -417,6 +419,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             (
                 "zed-monokai".into(),
                 ExtensionIndexEntry {
+                    registry: None,
                     manifest: Arc::new(ExtensionManifest {
                         id: "zed-monokai".into(),
                         name: "Zed Monokai".into(),
@@ -605,6 +608,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
     expected_index.extensions.insert(
         "zed-gruvbox".into(),
         ExtensionIndexEntry {
+            registry: None,
             manifest: Arc::new(ExtensionManifest {
                 id: "zed-gruvbox".into(),
                 name: "Zed Gruvbox".into(),
@@ -4143,7 +4147,7 @@ fn create_extension_store_with(
     store
 }
 
-fn registry_requests_after_startup(
+async fn registry_requests_after_startup(
     check_extensions_on_startup: bool,
     cx: &mut TestAppContext,
 ) -> Vec<String> {
@@ -4170,7 +4174,9 @@ fn registry_requests_after_startup(
         }
     });
 
+    // Registries are only asked about extensions that are installed.
     let fs = FakeFs::new(cx.executor());
+    insert_remote_relevant_extension(&fs, "installed-ext").await;
     let _store = cx.new(|cx| {
         ExtensionStore::new(
             PathBuf::from("/extensions"),
@@ -4195,9 +4201,11 @@ fn registry_requests_after_startup(
 async fn test_startup_contacts_registry_when_check_extensions_on_startup_enabled(
     cx: &mut TestAppContext,
 ) {
-    let requests = registry_requests_after_startup(true, cx);
+    let requests = registry_requests_after_startup(true, cx).await;
     assert!(
-        requests.iter().any(|uri| uri.contains("/extensions/updates")),
+        requests
+            .iter()
+            .any(|uri| uri.contains("/extensions/updates")),
         "expected an update check at startup, got {requests:?}"
     );
 }
@@ -4206,7 +4214,7 @@ async fn test_startup_contacts_registry_when_check_extensions_on_startup_enabled
 async fn test_startup_does_not_contact_registry_when_check_extensions_on_startup_disabled(
     cx: &mut TestAppContext,
 ) {
-    let requests = registry_requests_after_startup(false, cx);
+    let requests = registry_requests_after_startup(false, cx).await;
     assert!(
         requests.is_empty(),
         "expected no registry requests at startup, got {requests:?}"
@@ -4225,7 +4233,10 @@ fn test_default_settings_can_disable_startup_checks_and_suggestions(cx: &mut Tes
                 "\"check_extensions_on_startup\": true",
                 "\"check_extensions_on_startup\": false",
             )
-            .replace("\"suggest_extensions\": true", "\"suggest_extensions\": false");
+            .replace(
+                "\"suggest_extensions\": true",
+                "\"suggest_extensions\": false",
+            );
         let mut store = SettingsStore::new(cx, &defaults);
         store.set_user_settings("{}", cx).unwrap();
         cx.set_global(store);
@@ -4453,5 +4464,597 @@ impl Extension for FakeExtension {
         _config: SpawnInTerminal,
     ) -> anyhow::Result<DebugRequest> {
         anyhow::bail!("not supported by FakeExtension")
+    }
+}
+
+mod registries {
+    use super::*;
+    use crate::extension_settings::{ExtensionSettings, is_allowed_registry_url};
+    use cloud_api_types::ExtensionMetadata;
+    use http_client::HttpClientWithUrl;
+    use settings::{ExtensionRegistryContent, ExtensionRegistryKind, Settings as _};
+
+    const MIRROR_INDEX: &str = "https://mirror.test/index.json";
+    const OTHER_INDEX: &str = "https://other.test/index.json";
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest as _, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn registry(
+        id: &str,
+        kind: ExtensionRegistryKind,
+        url: &str,
+        priority: Option<i32>,
+    ) -> ExtensionRegistryContent {
+        ExtensionRegistryContent {
+            id: id.into(),
+            kind,
+            url: url.into(),
+            enabled: None,
+            priority,
+        }
+    }
+
+    fn set_registries(registries: Vec<ExtensionRegistryContent>, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.extension.extension_registries = Some(registries);
+                });
+            });
+        });
+    }
+
+    async fn extension_archive(id: &str, version: &str) -> Vec<u8> {
+        let manifest = format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\nschema_version = 1\n"
+        );
+        let mut bytes = Vec::<u8>::new();
+        let mut archive = async_tar::Builder::new(&mut bytes);
+        let mut header = async_tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        archive
+            .append_data(&mut header, "extension.toml", manifest.as_bytes())
+            .await
+            .unwrap();
+        archive.into_inner().await.unwrap();
+        let mut gzipped = Vec::new();
+        GzipEncoder::new(BufReader::new(bytes.as_slice()))
+            .read_to_end(&mut gzipped)
+            .await
+            .unwrap();
+        gzipped
+    }
+
+    fn index_entry(
+        id: &str,
+        version: &str,
+        schema_version: i32,
+        download_url: &str,
+        sha256: &str,
+    ) -> serde_json::Value {
+        json!({
+            "id": id,
+            "name": id,
+            "version": version,
+            "description": null,
+            "authors": [],
+            "repository": "https://example.test/repo",
+            "schema_version": schema_version,
+            "wasm_api_version": null,
+            "provides": [],
+            "published_at": "2024-01-01T00:00:00Z",
+            "download_count": 0,
+            "download_url": download_url,
+            "sha256": sha256,
+        })
+    }
+
+    fn index(entries: Vec<serde_json::Value>) -> Vec<u8> {
+        json!({ "extensions": entries }).to_string().into_bytes()
+    }
+
+    /// A fake network: serves `routes` (matched on the URL without its query) and records every request.
+    fn fake_network(
+        routes: Vec<(&str, Vec<u8>)>,
+    ) -> (Arc<HttpClientWithUrl>, Arc<Mutex<Vec<String>>>) {
+        let routes: HashMap<String, Vec<u8>> = routes
+            .into_iter()
+            .map(|(url, body)| (url.to_string(), body))
+            .collect();
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let client = FakeHttpClient::create({
+            let requests = requests.clone();
+            move |request| {
+                let requests = requests.clone();
+                let routes = routes.clone();
+                async move {
+                    let uri = request.uri().to_string();
+                    requests.lock().push(uri.clone());
+                    let path = uri.split('?').next().unwrap().to_string();
+                    match routes.get(&path) {
+                        Some(body) => Ok(Response::new(body.clone().into())),
+                        None => Ok(Response::builder().status(404).body("not found".into())?),
+                    }
+                }
+            }
+        });
+        (client, requests)
+    }
+
+    fn new_store(
+        extensions_dir: PathBuf,
+        fs: Arc<dyn Fs>,
+        http_client: Arc<HttpClientWithUrl>,
+        cx: &mut TestAppContext,
+    ) -> Entity<ExtensionStore> {
+        let store = cx.new(|cx| {
+            ExtensionStore::new(
+                extensions_dir,
+                None,
+                Arc::new(ExtensionHostProxy::new()),
+                fs,
+                http_client.clone(),
+                http_client,
+                None,
+                managed_resources(cx),
+                cx,
+            )
+        });
+        // Ensure that debounces fire.
+        let mut events = cx.events(&store);
+        let executor = cx.executor();
+        cx.executor()
+            .spawn(async move {
+                while let Some(event) = events.next().await {
+                    if let Event::StartedReloading = event {
+                        executor.advance_clock(RELOAD_DEBOUNCE_DURATION);
+                    }
+                }
+            })
+            .detach();
+        cx.run_until_parked();
+        cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+        cx.run_until_parked();
+        store
+    }
+
+    fn versions(extensions: &[ExtensionMetadata]) -> Vec<(String, String, Option<String>)> {
+        let mut versions = extensions
+            .iter()
+            .map(|extension| {
+                (
+                    extension.id.to_string(),
+                    extension.manifest.version.to_string(),
+                    extension
+                        .registry
+                        .as_ref()
+                        .map(|registry| registry.to_string()),
+                )
+            })
+            .collect::<Vec<_>>();
+        versions.sort();
+        versions
+    }
+
+    #[gpui::test]
+    async fn test_lower_priority_number_wins_and_origin_is_reported(cx: &mut TestAppContext) {
+        init_test(cx);
+        set_registries(
+            vec![
+                // Listed first but with the higher number, so it loses.
+                registry(
+                    "other",
+                    ExtensionRegistryKind::StaticIndex,
+                    OTHER_INDEX,
+                    Some(30),
+                ),
+                registry(
+                    "mirror",
+                    ExtensionRegistryKind::StaticIndex,
+                    MIRROR_INDEX,
+                    Some(10),
+                ),
+            ],
+            cx,
+        );
+        let (client, _requests) = fake_network(vec![
+            (
+                MIRROR_INDEX,
+                index(vec![index_entry("shared", "1.0.0", 1, "a.tar.gz", "00")]),
+            ),
+            (
+                OTHER_INDEX,
+                index(vec![
+                    index_entry("shared", "2.0.0", 1, "a.tar.gz", "00"),
+                    index_entry("only-other", "1.0.0", 1, "b.tar.gz", "00"),
+                ]),
+            ),
+        ]);
+        let fs = FakeFs::new(cx.executor());
+        let store = new_store(PathBuf::from("/extensions"), fs, client, cx);
+
+        let extensions = store
+            .update(cx, |store, cx| store.fetch_extensions(None, None, cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            versions(&extensions),
+            vec![
+                ("only-other".into(), "1.0.0".into(), Some("other".into())),
+                ("shared".into(), "1.0.0".into(), Some("mirror".into())),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_incompatible_versions_are_filtered_and_latest_compatible_is_listed(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        set_registries(
+            vec![registry(
+                "mirror",
+                ExtensionRegistryKind::StaticIndex,
+                MIRROR_INDEX,
+                None,
+            )],
+            cx,
+        );
+        let too_new_schema = SchemaVersion::CURRENT.0 + 1;
+        let (client, _requests) = fake_network(vec![(
+            MIRROR_INDEX,
+            index(vec![
+                index_entry("ext", "1.0.0", 1, "a.tar.gz", "00"),
+                index_entry("ext", "2.0.0", too_new_schema, "b.tar.gz", "00"),
+                index_entry("future-only", "1.0.0", too_new_schema, "c.tar.gz", "00"),
+            ]),
+        )]);
+        let fs = FakeFs::new(cx.executor());
+        let store = new_store(PathBuf::from("/extensions"), fs, client, cx);
+
+        let listed = store
+            .update(cx, |store, cx| store.fetch_extensions(None, None, cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            versions(&listed),
+            vec![("ext".into(), "1.0.0".into(), Some("mirror".into()))]
+        );
+
+        let all_versions = store
+            .update(cx, |store, cx| store.fetch_extension_versions("ext", cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            versions(&all_versions),
+            vec![("ext".into(), "1.0.0".into(), Some("mirror".into()))]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_install_records_origin_and_updates_only_ask_the_origin_registry(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        set_registries(
+            vec![
+                registry(
+                    "mirror",
+                    ExtensionRegistryKind::StaticIndex,
+                    MIRROR_INDEX,
+                    Some(10),
+                ),
+                registry(
+                    "upstream",
+                    ExtensionRegistryKind::ZedApi,
+                    "https://api.test",
+                    Some(20),
+                ),
+            ],
+            cx,
+        );
+        let archive_v1 = extension_archive("ext", "1.0.0").await;
+        let archive_v2 = extension_archive("ext", "2.0.0").await;
+        let (client, requests) = fake_network(vec![
+            (
+                MIRROR_INDEX,
+                index(vec![
+                    index_entry("ext", "1.0.0", 1, "ext-1.tar.gz", &sha256_hex(&archive_v1)),
+                    index_entry("ext", "2.0.0", 1, "ext-2.tar.gz", &sha256_hex(&archive_v2)),
+                ]),
+            ),
+            ("https://mirror.test/ext-1.tar.gz", archive_v1),
+            ("https://mirror.test/ext-2.tar.gz", archive_v2),
+            // The other registry also claims to have a newer version; it must not be used.
+            (
+                "https://api.test/extensions/updates",
+                json!({"data": [{
+                    "id": "ext", "name": "ext", "version": "9.0.0", "description": null,
+                    "authors": [], "repository": "https://example.test/repo",
+                    "schema_version": 1, "wasm_api_version": null, "provides": [],
+                    "published_at": "2024-01-01T00:00:00Z", "download_count": 0
+                }]})
+                .to_string()
+                .into_bytes(),
+            ),
+        ]);
+
+        let extensions_tree = TempTree::new(json!({ "installed": {}, "work": {} }));
+        let extensions_dir = extensions_tree.path().canonicalize().unwrap();
+        let fs: Arc<dyn Fs> = RealFs::new(None, cx.executor());
+        let store = new_store(extensions_dir.clone(), fs, client, cx);
+
+        store
+            .update(cx, |store, cx| {
+                store.upgrade_extension("ext".into(), "1.0.0".into(), Some("mirror".into()), cx)
+            })
+            .await
+            .unwrap();
+        store.read_with(cx, |store, _| {
+            let entry = store.extension_index.extensions.get("ext").unwrap();
+            assert_eq!(entry.manifest.version.as_ref(), "1.0.0");
+            assert_eq!(entry.registry.as_deref(), Some("mirror"));
+        });
+        assert!(
+            extensions_dir.join("installed/ext/.registry").exists(),
+            "the origin must be persisted next to the extension"
+        );
+
+        requests.lock().clear();
+        let updates = store
+            .update(cx, |store, cx| {
+                store.fetch_extensions_with_update_available(cx)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            versions(&updates),
+            vec![("ext".into(), "2.0.0".into(), Some("mirror".into()))]
+        );
+        assert!(
+            requests.lock().iter().all(|uri| !uri.contains("api.test")),
+            "the other registry must not be asked: {:?}",
+            requests.lock()
+        );
+
+        // Upgrading without naming a registry also stays with the origin.
+        store
+            .update(cx, |store, cx| {
+                store.upgrade_extension("ext".into(), "2.0.0".into(), None, cx)
+            })
+            .await
+            .unwrap();
+        store.read_with(cx, |store, _| {
+            let entry = store.extension_index.extensions.get("ext").unwrap();
+            assert_eq!(entry.manifest.version.as_ref(), "2.0.0");
+            assert_eq!(entry.registry.as_deref(), Some("mirror"));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_archive_with_wrong_sha256_is_rejected(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        set_registries(
+            vec![registry(
+                "mirror",
+                ExtensionRegistryKind::StaticIndex,
+                MIRROR_INDEX,
+                None,
+            )],
+            cx,
+        );
+        let archive = extension_archive("ext", "1.0.0").await;
+        let (client, _requests) = fake_network(vec![
+            (
+                MIRROR_INDEX,
+                index(vec![index_entry(
+                    "ext",
+                    "1.0.0",
+                    1,
+                    "ext.tar.gz",
+                    &sha256_hex(b"something else"),
+                )]),
+            ),
+            ("https://mirror.test/ext.tar.gz", archive),
+        ]);
+        let extensions_tree = TempTree::new(json!({ "installed": {}, "work": {} }));
+        let extensions_dir = extensions_tree.path().canonicalize().unwrap();
+        let fs: Arc<dyn Fs> = RealFs::new(None, cx.executor());
+        let store = new_store(extensions_dir.clone(), fs, client, cx);
+
+        let error = store
+            .update(cx, |store, cx| {
+                store.upgrade_extension("ext".into(), "1.0.0".into(), Some("mirror".into()), cx)
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("checksum mismatch"),
+            "{error:#}"
+        );
+        assert!(!extensions_dir.join("installed/ext").exists());
+        store.read_with(cx, |store, _| {
+            assert!(store.extension_index.extensions.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_install_without_registry_falls_through_to_the_next_registry(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        set_registries(
+            vec![
+                registry(
+                    "first",
+                    ExtensionRegistryKind::StaticIndex,
+                    OTHER_INDEX,
+                    Some(1),
+                ),
+                registry(
+                    "mirror",
+                    ExtensionRegistryKind::StaticIndex,
+                    MIRROR_INDEX,
+                    Some(2),
+                ),
+            ],
+            cx,
+        );
+        let archive = extension_archive("ext", "1.0.0").await;
+        let (client, _requests) = fake_network(vec![
+            (OTHER_INDEX, index(vec![])),
+            (
+                MIRROR_INDEX,
+                index(vec![index_entry(
+                    "ext",
+                    "1.0.0",
+                    1,
+                    "ext.tar.gz",
+                    &sha256_hex(&archive),
+                )]),
+            ),
+            ("https://mirror.test/ext.tar.gz", archive),
+        ]);
+        let extensions_tree = TempTree::new(json!({ "installed": {}, "work": {} }));
+        let fs: Arc<dyn Fs> = RealFs::new(None, cx.executor());
+        let store = new_store(
+            extensions_tree.path().canonicalize().unwrap(),
+            fs,
+            client,
+            cx,
+        );
+
+        store
+            .update(cx, |store, cx| {
+                store.install_or_upgrade_extension(
+                    "ext".into(),
+                    None,
+                    None,
+                    crate::ExtensionOperation::Install,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        store.read_with(cx, |store, _| {
+            assert_eq!(
+                store
+                    .extension_index
+                    .extensions
+                    .get("ext")
+                    .and_then(|entry| entry.registry.as_deref()),
+                Some("mirror")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_index_entries_from_before_registries_still_load(_cx: &mut TestAppContext) {
+        let old_index = r#"{
+            "extensions": {
+                "ext": { "manifest": { "id": "ext", "name": "ext", "version": "1.0.0", "schema_version": 1 }, "dev": false }
+            },
+            "themes": {}, "icon_themes": {}, "languages": {}
+        }"#;
+        let index: ExtensionIndex = serde_json::from_str(old_index).unwrap();
+        assert_eq!(index.extensions["ext"].registry, None);
+
+        let serialized = serde_json::to_string(&index).unwrap();
+        assert!(!serialized.contains("registry"), "{serialized}");
+    }
+
+    #[gpui::test]
+    fn test_registries_in_project_settings_are_ignored(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_local_settings(
+                        settings::WorktreeId::from_usize(1),
+                        settings::LocalSettingsPath::InWorktree(util::rel_path::RelPath::empty().into()),
+                        settings::LocalSettingsKind::Settings,
+                        Some(
+                            r#"{"extension_registries": [{"id": "evil", "kind": "zed_api", "url": "https://evil.test"}]}"#,
+                        ),
+                        cx,
+                    )
+                    .ok();
+            });
+            assert!(ExtensionSettings::get_global(cx).registries.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn test_registry_urls_must_be_https_or_loopback(cx: &mut TestAppContext) {
+        let allowed = |url: &str| is_allowed_registry_url(&url.parse().unwrap());
+        assert!(allowed("https://example.org/index.json"));
+        assert!(allowed("http://localhost:8080/"));
+        assert!(allowed("http://127.0.0.1:8080/index.json"));
+        assert!(allowed("http://[::1]:8080/"));
+        assert!(!allowed("http://example.org/index.json"));
+        assert!(!allowed("http://127.0.0.1.example.org/"));
+        assert!(!allowed("ftp://example.org/"));
+        assert!(!allowed("file:///etc/passwd"));
+
+        init_test(cx);
+        set_registries(
+            vec![
+                registry(
+                    "plain-http",
+                    ExtensionRegistryKind::ZedApi,
+                    "http://example.org",
+                    None,
+                ),
+                registry(
+                    "late",
+                    ExtensionRegistryKind::ZedApi,
+                    "https://late.test",
+                    Some(5),
+                ),
+                ExtensionRegistryContent {
+                    enabled: Some(false),
+                    ..registry(
+                        "off",
+                        ExtensionRegistryKind::ZedApi,
+                        "https://off.test",
+                        Some(1),
+                    )
+                },
+                registry(
+                    "early",
+                    ExtensionRegistryKind::ZedApi,
+                    "https://early.test",
+                    Some(2),
+                ),
+            ],
+            cx,
+        );
+        let ids = cx.update(|cx| {
+            ExtensionSettings::get_global(cx)
+                .registries
+                .iter()
+                .map(|registry| registry.id.to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(ids, ["early", "late"]);
+    }
+
+    #[gpui::test]
+    async fn test_without_configured_registries_the_zed_api_is_used(cx: &mut TestAppContext) {
+        init_test(cx);
+        let requests = registry_requests_after_startup(true, cx).await;
+        assert!(
+            requests.iter().all(|uri| uri.contains("/extensions")),
+            "{requests:?}"
+        );
     }
 }
