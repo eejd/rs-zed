@@ -70,6 +70,28 @@ pub struct ExtensionMetadata {
     pub manifest: ExtensionApiManifest,
     pub published_at: DateTime<Utc>,
     pub download_count: u64,
+    /// The id of the configured registry this entry came from. Not part of the
+    /// registry wire formats; set by the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<Arc<str>>,
+}
+
+/// A static extension registry index: one JSON document listing every available
+/// extension version together with where to download it.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+pub struct StaticExtensionIndex {
+    #[serde(default)]
+    pub extensions: Vec<StaticExtensionIndexEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct StaticExtensionIndexEntry {
+    #[serde(flatten)]
+    pub metadata: ExtensionMetadata,
+    /// Location of the extension's `archive.tar.gz`, absolute or relative to the index URL.
+    pub download_url: String,
+    /// Lowercase hex SHA-256 of the archive.
+    pub sha256: String,
 }
 
 #[derive(Serialize, Deserialize)]

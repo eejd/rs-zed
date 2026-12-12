@@ -2433,6 +2433,18 @@
   // page is opened, an extension is installed, or `zed: check extension updates`
   // is run.
   "check_extensions_on_startup": true,
+  // Registries to search, install extensions from and update them from. Only
+  // honored in user settings. When empty, the registry derived from `server_url`
+  // (Zed's extension API) is used.
+  // A registry serves executable code: add only registries you trust.
+  //
+  // Example:
+  // [
+  //   { "id": "mirror", "kind": "static_index", "url": "https://example.org/ext/index.json", "priority": 20 },
+  //   { "id": "ours", "kind": "zed_api", "url": "https://ext.example.org", "priority": 30 }
+  // ]
+  // `priority`: lower numbers win when several registries offer the same extension.
+  "extension_registries": [],
   // Controls how completions are processed for this language.
   "completions": {
     // Controls how words are completed.

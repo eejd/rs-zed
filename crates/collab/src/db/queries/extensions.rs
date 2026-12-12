@@ -306,6 +306,7 @@ fn metadata_from_extension_and_version(
 
         published_at: convert_time_to_chrono(version.published_at),
         download_count: extension.total_download_count as u64,
+        registry: None,
     }
 }
 

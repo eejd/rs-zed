@@ -31,6 +31,14 @@ pub struct ExtensionSettingsContent {
     ///
     /// Default: true
     pub check_extensions_on_startup: Option<bool>,
+    /// The registries extensions are searched in, installed from and updated from.
+    ///
+    /// Only honored in user settings. When empty, the registry configured by
+    /// `server_url` (Zed's extension API) is used. A registry is a source of
+    /// executable code: add only registries you trust.
+    ///
+    /// Default: []
+    pub extension_registries: Option<Vec<ExtensionRegistryContent>>,
     /// The capabilities granted to extensions.
     pub granted_extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
 }
@@ -42,6 +50,7 @@ impl Default for ExtensionSettingsContent {
             auto_update_extensions: HashMap::default(),
             suggest_extensions: None,
             check_extensions_on_startup: None,
+            extension_registries: None,
             granted_extension_capabilities: None,
         }
     }
@@ -67,4 +76,35 @@ pub enum ExtensionCapabilityContent {
     NpmInstallPackage {
         package: String,
     },
+}
+
+/// A configured extension registry.
+#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ExtensionRegistryContent {
+    /// Identifies the registry; recorded as the origin of extensions installed from it.
+    pub id: Arc<str>,
+    /// The protocol the registry speaks.
+    pub kind: ExtensionRegistryKind,
+    /// For `zed_api`, the base URL (used verbatim, e.g. `https://ext.example.org`).
+    /// For `static_index`, the URL of the `index.json`. Must be `https`, or `http`
+    /// on a loopback address.
+    pub url: String,
+    /// Whether the registry is used.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Lower numbers win when several registries offer the same extension.
+    /// Ties are broken by position in the list.
+    ///
+    /// Default: 100
+    pub priority: Option<i32>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionRegistryKind {
+    /// Zed's extension API (`/extensions`, `/extensions/updates`, ...).
+    ZedApi,
+    /// A single JSON index listing extension versions and archive URLs with SHA-256 sums.
+    StaticIndex,
 }

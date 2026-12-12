@@ -186,6 +186,7 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
         extension_store.update(cx, |store, cx| {
             let extension_id = extension_version.id.clone();
             let version = extension_version.manifest.version.clone();
+            let registry = extension_version.registry.clone();
 
             update_settings_file(self.fs.clone(), cx, {
                 let extension_id = extension_id.clone();
@@ -197,7 +198,7 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
                 }
             });
 
-            store.install_extension(extension_id, version, cx);
+            store.install_extension(extension_id, version, registry, cx);
         });
     }
 
