@@ -51,6 +51,7 @@ sha2.workspace = true
 smol.workspace = true
 telemetry.workspace = true
 telemetry_events.workspace = true
+telemetry_otlp.workspace = true
 text.workspace = true
 thiserror.workspace = true
 time.workspace = true

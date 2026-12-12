@@ -802,6 +802,28 @@ pub struct TelemetrySettingsContent {
     ///
     /// Default: null
     pub endpoint: Option<String>,
+    /// Settings of the `otlp` sink.
+    pub otlp: Option<TelemetryOtlpContent>,
+}
+
+/// Where and how the `otlp` telemetry sink exports events: as OTLP/HTTP JSON logs.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct TelemetryOtlpContent {
+    /// The collector's OTLP/HTTP URL, for example `http://localhost:4318`. `/v1/logs` is
+    /// appended unless the path already ends with it. Must be `https`, or `http` on a
+    /// loopback address; with no usable endpoint nothing is sent.
+    ///
+    /// Default: null
+    pub endpoint: Option<String>,
+    /// Extra HTTP headers, for example for authentication.
+    ///
+    /// Default: {}
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    /// Whether to include the system, installation and user ids and the staff flag.
+    ///
+    /// Default: false
+    pub include_ids: Option<bool>,
 }
 
 impl Default for TelemetrySettingsContent {
@@ -812,6 +834,7 @@ impl Default for TelemetrySettingsContent {
             anthropic_retention: Some(false),
             sink: Some(TelemetrySink::Zed),
             endpoint: None,
+            otlp: None,
         }
     }
 }
@@ -827,6 +850,8 @@ pub enum TelemetrySink {
     Zed,
     /// Nowhere: queued events are dropped after being written to the local log.
     None,
+    /// An OpenTelemetry collector, as OTLP/HTTP JSON logs; see `telemetry.otlp`.
+    Otlp,
 }
 
 #[with_fallible_options]

@@ -922,6 +922,7 @@ impl VsCodeSettings {
                 anthropic_retention: None,
                 sink: None,
                 endpoint: None,
+                otlp: None,
             })
         })
     }

@@ -1074,19 +1074,26 @@ mod tests {
     }
 
     /// Reports one event and flushes; returns the URIs requested and the bodies posted.
-    async fn flush_one_event(cx: &mut TestAppContext) -> (Arc<Telemetry>, Vec<(String, String)>) {
-        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    async fn flush_one_event(
+        cx: &mut TestAppContext,
+    ) -> (Arc<Telemetry>, Vec<(String, String, Option<String>)>) {
+        let requests = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
         let http = FakeHttpClient::create({
             let requests = requests.clone();
             move |request| {
                 let requests = requests.clone();
                 async move {
                     let uri = request.uri().to_string();
+                    let authorization = request
+                        .headers()
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
                     let mut body = String::new();
                     futures::AsyncReadExt::read_to_string(&mut request.into_body(), &mut body)
                         .await
                         .ok();
-                    requests.lock().push((uri, body));
+                    requests.lock().push((uri, body, authorization));
                     Ok(http_client::Response::builder()
                         .status(200)
                         .body("".into())?)
@@ -1158,6 +1165,58 @@ mod tests {
             set_sink(settings::TelemetrySink::Zed, Some(endpoint), cx);
             let (_telemetry, requests) = flush_one_event(cx).await;
             assert!(requests.is_empty(), "{endpoint}: {requests:?}");
+        }
+    }
+
+    fn set_otlp(endpoint: Option<&str>, include_ids: bool, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let telemetry = content.telemetry.get_or_insert_default();
+                    telemetry.metrics = Some(true);
+                    telemetry.sink = Some(settings::TelemetrySink::Otlp);
+                    telemetry.otlp = Some(settings::TelemetryOtlpContent {
+                        endpoint: endpoint.map(str::to_owned),
+                        headers: Some(
+                            [("authorization".to_string(), "Bearer token".to_string())].into(),
+                        ),
+                        include_ids: Some(include_ids),
+                    });
+                });
+            });
+        });
+    }
+
+    #[gpui::test]
+    async fn test_otlp_sink_exports_logs_without_ids_by_default(cx: &mut TestAppContext) {
+        init_test(cx);
+        set_otlp(Some("http://127.0.0.1:4318"), false, cx);
+        let (_telemetry, requests) = flush_one_event(cx).await;
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let (uri, body, authorization) = &requests[0];
+        assert_eq!(uri, "http://127.0.0.1:4318/v1/logs");
+        assert_eq!(authorization.as_deref(), Some("Bearer token"));
+        assert!(
+            body.contains("resourceLogs") && body.contains("sink_test"),
+            "{body}"
+        );
+        for id in ["system", "install"] {
+            assert!(!body.contains(&format!("\"{id}\"")), "{id} leaked: {body}");
+        }
+
+        set_otlp(Some("http://127.0.0.1:4318/v1/logs"), true, cx);
+        let (_telemetry, requests) = flush_one_event(cx).await;
+        assert_eq!(requests[0].0, "http://127.0.0.1:4318/v1/logs");
+        assert!(requests[0].1.contains("\"install\""), "{}", requests[0].1);
+    }
+
+    #[gpui::test]
+    async fn test_otlp_sink_without_a_usable_endpoint_sends_nothing(cx: &mut TestAppContext) {
+        init_test(cx);
+        for endpoint in [None, Some("http://collector.example.org"), Some("garbage")] {
+            set_otlp(endpoint, false, cx);
+            let (_telemetry, requests) = flush_one_event(cx).await;
+            assert!(requests.is_empty(), "{endpoint:?}: {requests:?}");
         }
     }
 

@@ -5558,7 +5558,7 @@ List of `integer` column numbers
 
 **Options**
 
-`"zed"` or `"none"`
+`"zed"`, `"otlp"` or `"none"`
 
 ### Endpoint
 
@@ -5569,6 +5569,27 @@ List of `integer` column numbers
 **Options**
 
 A URL string, or `null`
+
+### OTLP
+
+- Description: Settings of the `otlp` sink, which exports events as OTLP/HTTP JSON logs (one log record per event, body = event type, attributes = event properties) to an OpenTelemetry collector. System, installation and user ids and the staff flag are left out unless `include_ids` is `true`.
+- Setting: `otlp`
+- Default: `{ "endpoint": null, "headers": {}, "include_ids": false }`
+
+**Options**
+
+- `endpoint`: the collector URL, for example `http://localhost:4318`; `/v1/logs` is appended unless already present. `https`, or `http` on a loopback address; otherwise nothing is sent.
+- `headers`: extra HTTP headers, for example for authentication.
+- `include_ids`: `boolean`.
+
+```json [settings]
+{
+  "telemetry": {
+    "sink": "otlp",
+    "otlp": { "endpoint": "http://localhost:4318" }
+  }
+}
+```
 
 ### Anthropic Retention {#telemetry-anthropic-retention}
 
