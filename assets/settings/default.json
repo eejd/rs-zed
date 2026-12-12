@@ -3046,6 +3046,9 @@
   "ssh_connections": [],
   // Whether to read ~/.ssh/config for ssh connection sources.
   "read_ssh_config": true,
+  // Whether Zed may download a remote server binary from the release server
+  // when none is bundled with the installation (see `ZED_REMOTE_SERVER_DIR`).
+  "allow_remote_server_download": false,
   // Default timeout in seconds for all context server tool calls.
   // Individual servers can override this in their configuration.
   // Examples:

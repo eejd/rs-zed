@@ -225,9 +225,10 @@ impl WslRemoteConnection {
         };
 
         let binary_name = format!(
-            "zed-remote-server-{}-{}",
+            "zed-remote-server-{}-{}{}",
             release_channel.dev_name(),
-            version_str
+            version_str,
+            super::commit_sha_file_suffix(release_channel, cx)
         );
 
         let dst_path =
@@ -271,6 +272,22 @@ impl WslRemoteConnection {
         }
 
         if binary_exists_on_server {
+            return Ok(dst_path.into());
+        }
+
+        if let Some(bundled_path) = crate::bundled_server::bundled_remote_server(&self.platform) {
+            let tmp_path = paths::remote_server_dir_relative().join(
+                &RelPath::from_unix_str(&format!(
+                    "download-{}-{}",
+                    std::process::id(),
+                    bundled_path.file_name().unwrap().to_string_lossy()
+                ))
+                .unwrap(),
+            );
+            self.upload_file(&bundled_path, &tmp_path, delegate, cx)
+                .await?;
+            self.extract_and_install(&tmp_path, &dst_path, delegate, cx)
+                .await?;
             return Ok(dst_path.into());
         }
 

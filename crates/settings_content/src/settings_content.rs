@@ -1592,6 +1592,11 @@ pub struct RemoteSettingsContent {
     pub wsl_connections: Option<Vec<WslConnection>>,
     pub dev_container_connections: Option<Vec<DevContainerConnection>>,
     pub read_ssh_config: Option<bool>,
+    /// Whether Zed may download a remote server binary when none is bundled
+    /// with the installation.
+    ///
+    /// Default: false
+    pub allow_remote_server_download: Option<bool>,
     pub use_podman: Option<bool>,
     /// Whether to build dev container images with BuildKit.
     ///
