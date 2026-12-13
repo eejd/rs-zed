@@ -5,7 +5,7 @@ use client::{Client, UserStore};
 use collections::HashMap;
 use credentials_provider::CredentialsProvider;
 use gpui::{App, Context, Entity};
-use language_model::{LanguageModelProviderId, LanguageModelRegistry};
+use language_model::{LanguageModelProviderId, LanguageModelRegistry, ZED_CLOUD_PROVIDER_ID};
 use provider::deepseek::DeepSeekLanguageModelProvider;
 
 pub mod provider;
@@ -36,9 +36,10 @@ pub fn init(user_store: Entity<UserStore>, client: Arc<Client>, cx: &mut App) {
     let credentials_provider = client.credentials_provider();
     let registry = LanguageModelRegistry::global(cx);
     registry.update(cx, |registry, cx| {
+        // Registered first so that it stays first in the provider list.
+        sync_cloud_provider(registry, &user_store, &client, cx);
         register_language_model_providers(
             registry,
-            user_store,
             client.clone(),
             credentials_provider.clone(),
             cx,
@@ -63,6 +64,9 @@ pub fn init(user_store: Entity<UserStore>, client: Arc<Client>, cx: &mut App) {
         let Some(registry) = registry.upgrade() else {
             return;
         };
+        registry.update(cx, |registry, cx| {
+            sync_cloud_provider(registry, &user_store, &client, cx);
+        });
         let compatible_providers_new = CompatibleProviders::from_settings(cx);
         if compatible_providers_new != compatible_providers {
             registry.update(cx, |registry, cx| {
@@ -79,6 +83,29 @@ pub fn init(user_store: Entity<UserStore>, client: Arc<Client>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Registers or unregisters Zed's cloud provider to match `language_models."zed.dev".enabled`.
+fn sync_cloud_provider(
+    registry: &mut LanguageModelRegistry,
+    user_store: &Entity<UserStore>,
+    client: &Arc<Client>,
+    cx: &mut Context<LanguageModelRegistry>,
+) {
+    let enabled = AllLanguageModelSettings::get_global(cx).zed_dot_dev.enabled;
+    let registered = registry.provider(&ZED_CLOUD_PROVIDER_ID).is_some();
+    if enabled && !registered {
+        registry.register_provider(
+            Arc::new(CloudLanguageModelProvider::new(
+                user_store.clone(),
+                client.clone(),
+                cx,
+            )),
+            cx,
+        );
+    } else if !enabled && registered {
+        registry.unregister_provider(ZED_CLOUD_PROVIDER_ID, cx);
+    }
 }
 
 fn ai_disabled(cx: &App) -> bool {
@@ -168,19 +195,10 @@ fn register_compatible_providers(
 
 fn register_language_model_providers(
     registry: &mut LanguageModelRegistry,
-    user_store: Entity<UserStore>,
     client: Arc<Client>,
     credentials_provider: Arc<dyn CredentialsProvider>,
     cx: &mut Context<LanguageModelRegistry>,
 ) {
-    registry.register_provider(
-        Arc::new(CloudLanguageModelProvider::new(
-            user_store,
-            client.clone(),
-            cx,
-        )),
-        cx,
-    );
     registry.register_provider(
         Arc::new(AnthropicLanguageModelProvider::new(
             client.http_client(),
@@ -407,6 +425,44 @@ mod tests {
             .filter(|provider| provider.id().0.as_ref() == id)
             .map(|provider| provider.icon())
             .collect()
+    }
+
+    #[gpui::test]
+    fn test_cloud_provider_follows_the_enabled_setting(cx: &mut App) {
+        let (client, _credentials_provider) = init_test(cx);
+        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
+        client::RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
+        let registry = cx.new(|_| LanguageModelRegistry::default());
+        let set_enabled = |enabled: bool, cx: &mut App| {
+            let content = serde_json::json!({
+                "language_models": { "zed.dev": { "enabled": enabled } }
+            })
+            .to_string();
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.set_user_settings(&content, cx).unwrap();
+            });
+        };
+        let has_cloud_provider = |registry: &Entity<LanguageModelRegistry>, cx: &App| {
+            registry.read(cx).provider(&ZED_CLOUD_PROVIDER_ID).is_some()
+        };
+
+        // Enabled by default.
+        registry.update(cx, |registry, cx| {
+            sync_cloud_provider(registry, &user_store, &client, cx)
+        });
+        assert!(has_cloud_provider(&registry, cx));
+
+        set_enabled(false, cx);
+        registry.update(cx, |registry, cx| {
+            sync_cloud_provider(registry, &user_store, &client, cx)
+        });
+        assert!(!has_cloud_provider(&registry, cx));
+
+        set_enabled(true, cx);
+        registry.update(cx, |registry, cx| {
+            sync_cloud_provider(registry, &user_store, &client, cx)
+        });
+        assert!(has_cloud_provider(&registry, cx));
     }
 
     #[gpui::test]

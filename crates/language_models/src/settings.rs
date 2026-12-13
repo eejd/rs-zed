@@ -206,6 +206,7 @@ impl settings::Settings for AllLanguageModelSettings {
                 custom_headers: custom_headers_from("xAI", x_ai.custom_headers, &[]),
             },
             zed_dot_dev: ZedDotDevSettings {
+                enabled: zed_dot_dev.enabled.unwrap_or(true),
                 available_models: zed_dot_dev.available_models.unwrap_or_default(),
             },
         }

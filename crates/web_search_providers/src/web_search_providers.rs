@@ -1,15 +1,64 @@
 mod cloud;
+mod searxng;
 
 use client::{Client, UserStore};
 use gpui::{App, Context, Entity};
 use language_model::LanguageModelRegistry;
+use settings::SettingsStore;
 use std::sync::Arc;
+use url::Url;
 use web_search::{WebSearchProviderId, WebSearchRegistry};
 
 pub fn init(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut App) {
     let registry = WebSearchRegistry::global(cx);
     registry.update(cx, |registry, cx| {
-        register_web_search_providers(registry, client, user_store, cx);
+        register_web_search_providers(registry, client.clone(), user_store, cx);
+    });
+    sync_searxng_provider(&registry, &client, cx);
+    let registry = registry.downgrade();
+    cx.observe_global::<SettingsStore>(move |cx| {
+        if let Some(registry) = registry.upgrade() {
+            sync_searxng_provider(&registry, &client, cx);
+        }
+    })
+    .detach();
+}
+
+/// The SearXNG URL from the settings, if it is set and may be used.
+fn configured_searxng_url(cx: &App) -> Option<Url> {
+    let url = cx
+        .try_global::<SettingsStore>()?
+        .merged_settings()
+        .agent
+        .as_ref()?
+        .web_search
+        .as_ref()?
+        .searxng_url
+        .clone()?;
+    match Url::parse(&url) {
+        Ok(url) if searxng::is_allowed_url(&url) => Some(url),
+        _ => {
+            log::error!(
+                "agent.web_search.searxng_url must be https, or http on a loopback address"
+            );
+            None
+        }
+    }
+}
+
+/// Registers (and prefers) a SearXNG provider while one is configured.
+fn sync_searxng_provider(registry: &Entity<WebSearchRegistry>, client: &Arc<Client>, cx: &mut App) {
+    let id = WebSearchProviderId(searxng::SEARXNG_WEB_SEARCH_PROVIDER_ID.into());
+    let url = configured_searxng_url(cx);
+    registry.update(cx, |registry, cx| match url {
+        Some(url) => {
+            registry.register_provider(
+                searxng::SearxngWebSearchProvider::new(client.http_client(), url),
+                cx,
+            );
+            registry.set_active_provider(&id);
+        }
+        None => registry.unregister_provider(id),
     });
 }
 

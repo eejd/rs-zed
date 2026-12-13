@@ -217,6 +217,13 @@ pub struct AutoCompactSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, Default)]
 pub struct AgentSettingsContent {
+    /// Whether to fetch the external agent registry from the network at startup when no
+    /// cached copy exists. It is still fetched when the Agent Registry page is opened.
+    ///
+    /// Default: true
+    pub registry_fetch_on_startup: Option<bool>,
+    /// Web search for the agent's `search_web` tool.
+    pub web_search: Option<AgentWebSearchContent>,
     /// Whether the Agent is enabled.
     ///
     /// Default: true
@@ -1537,4 +1544,16 @@ mod tests {
             serde_json::json!({ "requested": "/tmp/x", "resolved": "/tmp/real" })
         );
     }
+}
+
+/// Web search backends other than Zed's cloud service.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, Default)]
+pub struct AgentWebSearchContent {
+    /// Base URL of a SearXNG instance with the JSON output format enabled, for example
+    /// `http://localhost:8080`. When set, the `search_web` tool uses it with any model.
+    /// Must be `https`, or `http` on a loopback address.
+    ///
+    /// Default: null
+    pub searxng_url: Option<String>,
 }

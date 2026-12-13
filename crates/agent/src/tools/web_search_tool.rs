@@ -6,9 +6,7 @@ use anyhow::Result;
 use cloud_llm_client::WebSearchResponse;
 use futures::FutureExt as _;
 use gpui::{App, Task};
-use language_model::{
-    LanguageModelProviderId, LanguageModelToolResultContent, ZED_CLOUD_PROVIDER_ID,
-};
+use language_model::{LanguageModelProviderId, LanguageModelToolResultContent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ui::prelude::*;
@@ -62,9 +60,11 @@ impl AgentTool for WebSearchTool {
         "Searching the Web".into()
     }
 
-    /// We currently only support Zed Cloud as a provider.
-    fn supports_provider(provider: &LanguageModelProviderId) -> bool {
-        provider == &ZED_CLOUD_PROVIDER_ID
+    /// The tool works with any model: the search itself is done by the active web search
+    /// provider (Zed Cloud or a configured SearXNG instance). Whether one exists is checked
+    /// when the thread's tools are collected.
+    fn supports_provider(_provider: &LanguageModelProviderId) -> bool {
+        true
     }
 
     fn run(
