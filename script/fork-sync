@@ -99,12 +99,28 @@ cmd_rebuild() {
   local archive="archive/target-$target-$(date +%F)"
   git show-ref --verify --quiet "refs/heads/target/$target" && git tag -f "$archive" "target/$target" >/dev/null
   git -C "$wt" checkout --quiet -B "target/$target" "$base"
-  branches | while read -r b _ t _; do
-    [[ ",$t," == *",$target,"* ]] || continue
-    echo "== merge $b"
-    git -C "$wt" merge --no-ff --no-edit -m "Merge $b into target/$target" "$b" \
-      || { echo "STOP: resolve in $wt, commit, rerun remaining merges by hand (rerere records the resolution)"; exit 1; }
-  done
+  if [[ "$base" == "$mirror" ]]; then
+    branches | while read -r b _ t _; do
+      [[ ",$t," == *",$target,"* ]] || continue
+      echo "== merge $b"
+      git -C "$wt" merge --no-ff --no-edit -m "Merge $b into target/$target" "$b" \
+        || { echo "STOP: resolve in $wt, commit, rerun remaining merges by hand (rerere records the resolution)"; exit 1; }
+    done
+  else
+    # A release tag is older than main: merging the branches would pull in everything main gained since.
+    # Replay each branch's own commits (those after $mirror, or after its base branch when stacked) instead.
+    branches | while read -r b _ t bbase; do
+      [[ ",$t," == *",$target,"* ]] || continue
+      local from=$mirror
+      [[ "$bbase" == "-" ]] || from=$bbase
+      local commits; commits=$(git rev-list --reverse --no-merges "$from..$b")
+      echo "== replay $b ($(echo "$commits" | grep -c .) commits)"
+      [[ -z "$commits" ]] && continue
+      # shellcheck disable=SC2086
+      git -C "$wt" cherry-pick -x $commits \
+        || { echo "STOP: resolve in $wt, 'git cherry-pick --continue', then replay the remaining branches by hand (rerere records the resolution)"; exit 1; }
+    done
+  fi
   echo "target/$target rebuilt on $base: $(git -C "$wt" rev-parse --short HEAD)"
 }
 
