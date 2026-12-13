@@ -30,6 +30,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     if let Some(socket) = &cli.crash_handler {
+        if !client::telemetry::MINIDUMP_REPORTING_ENABLED {
+            anyhow::bail!("Minidump crash reporting is disabled in this build");
+        }
         crashes::crash_server(socket.as_path(), paths::logs_dir().clone());
         return Ok(());
     }

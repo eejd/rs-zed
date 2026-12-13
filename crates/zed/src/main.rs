@@ -233,6 +233,10 @@ fn main() {
 
     // `zed --crash-handler` Makes zed operate in minidump crash handler mode
     if let Some(socket) = &args.crash_handler {
+        if !client::telemetry::MINIDUMP_REPORTING_ENABLED {
+            eprintln!("Minidump crash reporting is disabled in this build");
+            process::exit(1);
+        }
         crashes::crash_server(socket.as_path(), paths::logs_dir().clone());
         return;
     }
