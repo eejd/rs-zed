@@ -132,7 +132,7 @@ fn legacy_output_is_current(expected: &ServerVersion, output: &str) -> bool {
                 text.split_once('+').is_some_and(|(run_id, commit)| {
                     !run_id.is_empty()
                         && run_id.bytes().all(|byte| byte.is_ascii_digit())
-                        && is_commit(commit)
+                        && (is_commit(commit) || commit == expected.channel.dev_name())
                 })
             };
             line == expected.channel.dev_name() || is_commit(line) || is_ci_build(line)
@@ -236,6 +236,14 @@ mod tests {
         let want = expected(ReleaseChannel::Stable, "1.10.0");
         assert!(!structured(&want, false, Ok(record("stable", "1.9.9"))));
         assert!(structured(&want, false, Ok(record("stable", "1.10.0"))));
+        // Build metadata never affects precedence: `Ord` would reject `+a` below `+z`.
+        let want_with_metadata = expected(ReleaseChannel::Stable, "1.10.0+z");
+        for reported in ["1.10.0+a", "1.10.0"] {
+            assert!(
+                structured(&want_with_metadata, false, Ok(record("stable", reported))),
+                "{reported}"
+            );
+        }
         assert!(structured(
             &want,
             false,
@@ -362,6 +370,7 @@ mod tests {
             "0123abc".to_string(),
             "nightly".to_string(),
             format!("4567+{sha}"),
+            "4567+nightly".to_string(),
         ] {
             let results = [
                 ("version-info", Err(anyhow!("unknown subcommand"))),
@@ -375,6 +384,7 @@ mod tests {
             "1.10.0",
             "abc",
             "12+zzzzzzz",
+            "4567+dev",
             "+0123abc",
             "not a version",
         ] {
@@ -401,22 +411,45 @@ mod tests {
         assert_eq!(attempts, ["version-info", "version"]);
     }
 
-    #[test]
-    fn a_hung_probe_times_out_as_not_current() {
+    /// Runs the decision with a probe that fails `failures` times, then hangs, and
+    /// returns its result if it finished `elapsed` after starting.
+    fn hung_probe_result(allow_legacy: bool, failures: usize, elapsed: Duration) -> Option<bool> {
         let executor = test_executor();
         let want = expected(ReleaseChannel::Stable, "1.10.0");
         let task = executor.spawn({
             let executor = executor.clone();
             async move {
-                cached_server_is_current(&want, true, &executor, |_| {
-                    std::future::pending::<anyhow::Result<String>>()
+                let mut calls = 0;
+                cached_server_is_current(&want, allow_legacy, &executor, |_| {
+                    calls += 1;
+                    let fail = calls <= failures;
+                    async move {
+                        if fail {
+                            Err(anyhow!("exit status 127"))
+                        } else {
+                            std::future::pending().await
+                        }
+                    }
                 })
                 .await
             }
         });
         executor.run_until_parked();
-        executor.advance_clock(PROBE_TIMEOUT + Duration::from_millis(1));
+        executor.advance_clock(elapsed);
         executor.run_until_parked();
-        assert!(!futures::executor::block_on(task));
+        futures::FutureExt::now_or_never(task)
+    }
+
+    #[test]
+    fn a_hung_probe_times_out_at_the_deadline() {
+        let before = PROBE_TIMEOUT - Duration::from_millis(1);
+        let after = PROBE_TIMEOUT + Duration::from_millis(1);
+        // `version-info` hangs.
+        assert_eq!(hung_probe_result(true, 0, before), None);
+        assert_eq!(hung_probe_result(true, 0, after), Some(false));
+        // `version-info` fails, then the legacy `version` probe hangs: the deadline
+        // is shared, not restarted.
+        assert_eq!(hung_probe_result(true, 1, before), None);
+        assert_eq!(hung_probe_result(true, 1, after), Some(false));
     }
 }
