@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Build the static Linux remote servers (x86_64 and aarch64 musl) from a Zed source
+# checkout with official tools only: rustup's official toolchain and an upstream Zig
+# tarball. No MacPorts, no packaging, no downloads of servers; see fork/SYSTEM-BUILD.md.
+#
+#   script/fork-build-musl-servers <source-checkout> <target-dir>
+#
+# Prints <target-dir>/<triple>/release/remote-server for both triples once both built.
+# The compiler and linker flags are those of the zaphod-remote-server port's post-build.
+set -euo pipefail
+
+readonly ZIG_VERSION=0.17.1
+readonly TRIPLES=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
+readonly RUNBOOK=fork/SYSTEM-BUILD.md
+
+die() { echo "fork-build-musl-servers: $*" >&2; exit 1; }
+
+[ "$#" -eq 2 ] || die "usage: $0 <source-checkout> <target-dir>"
+
+[ -d "$1" ] || die "source checkout '$1' is not a directory"
+src=$(cd "$1" && pwd -P)
+for f in Cargo.toml Cargo.lock .cargo/bundle-config.toml rust-toolchain.toml; do
+    [ -f "$src/$f" ] || die "'$src' is not a Zed source root: $f is missing (see $RUNBOOK)"
+done
+
+# The one numeric channel the source pins, e.g. channel = "1.100.0".
+channels=$(grep -E '^[[:space:]]*channel[[:space:]]*=' "$src/rust-toolchain.toml" || true)
+[ "$(printf '%s\n' "$channels" | grep -c .)" -eq 1 ] \
+    || die "rust-toolchain.toml must name exactly one channel"
+channel=$(printf '%s\n' "$channels" | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*(#.*)?$/\1/p')
+[ -n "$channel" ] || die "rust-toolchain.toml channel is not a numeric X.Y.Z release"
+
+command -v rustup >/dev/null 2>&1 || die "rustup is not on PATH (see $RUNBOOK)"
+rustup_bin=$(command -v rustup)
+rustup toolchain list | grep -qE "^${channel//./\\.}-" \
+    || die "toolchain $channel is not installed: rustup toolchain install $channel --profile minimal (see $RUNBOOK)"
+installed=$(rustup target list --toolchain "$channel" --installed) \
+    || die "cannot list the targets of toolchain $channel"
+for triple in "${TRIPLES[@]}"; do
+    printf '%s\n' "$installed" | grep -qx "$triple" \
+        || die "std for $triple is missing: rustup target add --toolchain $channel ${TRIPLES[*]} (see $RUNBOOK)"
+done
+
+zig_cmd=$(command -v zig) || die "zig $ZIG_VERSION is not on PATH (see $RUNBOOK)"
+case "$zig_cmd" in /*) ;; *) zig_cmd=$(cd "$(dirname "$zig_cmd")" && pwd -P)/$(basename "$zig_cmd") ;; esac
+zig_real=$(realpath "$zig_cmd")
+case "$zig_cmd:$zig_real" in
+    /opt/local/*|*:/opt/local/*) die "zig resolves to the MacPorts prefix ($zig_cmd); put the verified upstream tarball first on PATH (see $RUNBOOK)" ;;
+esac
+[ "$("$zig_cmd" version)" = "$ZIG_VERSION" ] \
+    || die "zig is $("$zig_cmd" version), expected $ZIG_VERSION (see $RUNBOOK)"
+
+mkdir -p "$2"
+target=$(cd "$2" && pwd -P)
+zig_dir=$target/ws13-zig
+mkdir -p "$zig_dir/cache"
+
+# Wrappers: cc-rs passes --target=<rust triple> and rustc passes the aarch64 erratum
+# flag; zig does not take either, and spells the target its own way.
+write_wrapper() { # file zig-subcommand zig-target
+    cat >"$1" <<EOF
+#!/bin/sh
+for a; do shift; case "\$a" in --target=*|-Wl,--fix-cortex-a53-843419) ;; *) set -- "\$@" "\$a";; esac; done
+exec "\$ZIG" $2 -target $3 "\$@"
+EOF
+    chmod 0755 "$1"
+}
+for pair in x86_64-unknown-linux-musl:x86_64-linux-musl aarch64-unknown-linux-musl:aarch64-linux-musl; do
+    triple=${pair%%:*}
+    write_wrapper "$zig_dir/cc-$triple" cc "${pair#*:}"
+    write_wrapper "$zig_dir/cxx-$triple" c++ "${pair#*:}"
+done
+printf '#!/bin/sh\nexec "$ZIG" ar "$@"\n' >"$zig_dir/ar"
+chmod 0755 "$zig_dir/ar"
+
+path="$(dirname "$rustup_bin"):$(dirname "$zig_cmd"):/usr/bin:/bin:/usr/sbin:/sbin"
+
+for triple in "${TRIPLES[@]}"; do
+    low=${triple//-/_}
+    up=$(printf '%s' "$low" | tr '[:lower:]' '[:upper:]')
+    echo "--->  Building remote_server for $triple" >&2
+    env_args=(HOME="$HOME" PATH="$path" ZIG="$zig_cmd"
+        ZIG_GLOBAL_CACHE_DIR="$zig_dir/cache" ZIG_LOCAL_CACHE_DIR="$zig_dir/cache"
+        "CC_$low=$zig_dir/cc-$triple" "CXX_$low=$zig_dir/cxx-$triple" "AR_$low=$zig_dir/ar"
+        "CFLAGS_$low=-O2 -fno-sanitize=undefined" "CXXFLAGS_$low=-O2 -fno-sanitize=undefined"
+        "CARGO_TARGET_${up}_LINKER=$zig_dir/cc-$triple"
+        CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_DEBUG=0
+        "RUSTFLAGS=-C symbol-mangling-version=v0 --cfg tokio_unstable -C target-feature=+crt-static -C link-self-contained=no")
+    [ -z "${RUSTUP_HOME:-}" ] || env_args+=("RUSTUP_HOME=$RUSTUP_HOME")
+    [ -z "${CARGO_HOME:-}" ] || env_args+=("CARGO_HOME=$CARGO_HOME")
+    (cd "$src" && env -i "${env_args[@]}" rustup run "$channel" cargo build --locked --release -j 4 \
+        --config .cargo/bundle-config.toml --target-dir "$target" \
+        -p remote_server --bin remote-server --target "$triple") || die "build for $triple failed"
+done
+
+for triple in "${TRIPLES[@]}"; do
+    [ -x "$target/$triple/release/remote-server" ] || die "missing $target/$triple/release/remote-server"
+    echo "$target/$triple/release/remote-server"
+done

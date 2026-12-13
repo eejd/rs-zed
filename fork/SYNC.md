@@ -16,9 +16,10 @@ Tool: `script/fork-sync` (lives on `fork/meta`; run it from that worktree). `git
 4. Push rebased branches with `git push --force-with-lease=<branch>:<old-sha> origin <branch>` (pin the lease to the old sha).
 5. `script/fork-sync rebuild dev`, then `cargo check -p zed` (and the branch-specific tests from PLAN.md section 11). Push `target/dev` with a pinned lease.
 6. Extension compatibility gate: after WS5 lands, run `script/fork-check-ext-compat`; a changed upstream wasm API range or new `since_v*` WIT is an event to handle, not a rebase detail (PLAN.md 6.4).
+7. System-dependency check: the canonical plain-Cargo build must still link without MacPorts, and the Linux musl servers must still build with official tools; see [SYSTEM-BUILD.md](SYSTEM-BUILD.md) (`script/fork-build-musl-servers`).
 
 ## Stable-tag cycle (MacPorts target)
-When upstream tags a new stable `vX.Y.Z` (see `check`): `script/fork-sync rebuild macports vX.Y.Z`, resolve conflicts (the branches were authored against `main`, so older stable code can need small adjustments; those fixups belong in a `target/macports` fixup commit, not in the feature branches), build, smoke, then tag `vX.Y.Z-localNN` and update the port (version, checksums, vendor tarball).
+When upstream tags a new stable `vX.Y.Z` (see `check`): `script/fork-sync rebuild macports vX.Y.Z`, resolve conflicts (the branches were authored against `main`, so older stable code can need small adjustments; those fixups belong in a `target/macports` fixup commit, not in the feature branches), build, smoke, then tag `vX.Y.Z-localNN` and update the port (version, checksums, vendor tarball). Before the repin, re-verify the port's dependency choices and the three-artifact linkage per [SYSTEM-BUILD.md](SYSTEM-BUILD.md).
 
 ## Things to watch each sync (highest conflict probability)
 | Area | Why |
