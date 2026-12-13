@@ -5,7 +5,7 @@ name = "zed"
 version = "1.32.0"
 publish.workspace = true
 license = "GPL-3.0-or-later"
-default-run = "zed"
+default-run = "zaphod"
 
 [lints]
 workspace = true
