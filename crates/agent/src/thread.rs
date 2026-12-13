@@ -4615,6 +4615,11 @@ impl Thread {
                 }
             })
             .filter(|(tool_name, _)| crate::tools::tool_feature_flag_enabled(tool_name, cx))
+            // Web search needs a backend; do not offer a tool that can only fail.
+            .filter(|(tool_name, _)| {
+                tool_name.as_ref() != WebSearchTool::NAME
+                    || web_search::WebSearchRegistry::has_active_provider(cx)
+            })
             .collect::<BTreeMap<_, _>>();
 
         let mut context_server_tools = Vec::new();

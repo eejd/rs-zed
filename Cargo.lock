@@ -21111,7 +21111,12 @@ dependencies = [
  "gpui",
  "gpui_http_client",
  "language_model",
+ "log",
+ "parking_lot",
+ "serde",
  "serde_json",
+ "settings",
+ "url",
  "web_search",
 ]
 

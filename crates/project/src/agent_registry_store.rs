@@ -12,7 +12,7 @@ use gpui::{
 };
 use http_client::{AsyncBody, HttpClient, StatusCode};
 use serde::Deserialize;
-use settings::Settings as _;
+use settings::{Settings as _, SettingsStore};
 use util::ResultExt;
 
 use crate::{AgentId, DisableAiSettings};
@@ -128,6 +128,20 @@ pub struct AgentRegistryStore {
     last_refresh: Option<Instant>,
 }
 
+/// Whether an empty cache may be filled from the network at startup
+/// (`agent.registry_fetch_on_startup`).
+fn fetch_registry_on_startup(cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .and_then(|store| {
+            store
+                .merged_settings()
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.registry_fetch_on_startup)
+        })
+        .unwrap_or(true)
+}
+
 impl AgentRegistryStore {
     /// Initialize the global AgentRegistryStore.
     ///
@@ -148,7 +162,7 @@ impl AgentRegistryStore {
         cx.set_global(GlobalAgentRegistryStore(store.clone()));
 
         store.update(cx, |store, cx| {
-            if store.agents.is_empty() {
+            if store.agents.is_empty() && fetch_registry_on_startup(cx) {
                 store.refresh(cx);
             }
         });
