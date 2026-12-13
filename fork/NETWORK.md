@@ -27,6 +27,39 @@ Session: 340 s, startup only, folder with two files open, no UI interaction (no 
 | `*.zed.dev` / zed-owned hosts | **0** | |
 | direct non-loopback sockets | **0** | |
 
+## Run 3: 2026-12-13, `target/dev` after WS2/WS3/WS5/WS6/WS8 (adds D-10 telemetry sink none, D-11 `zed.dev` provider off, D-12 edit predictions none, D-13 no ACP registry fetch at startup), same method, 75 s
+
+| Destination | Count | Notes |
+|---|---|---|
+| `localhost:11434/api/tags`, `:1234/api/v0/models`, `:8080/v1/models` | 1, 2, 2 | local model discovery only |
+| `CONNECT cdn.agentclientprotocol.com:443` | **0** | was 1 in runs 1-2; gated by `agent.registry_fetch_on_startup` (D-13) |
+| `*.zed.dev` / zed-owned hosts | **0** | |
+| direct non-loopback sockets | **0** | |
+| `panicked` in `zed.log` | **0** | |
+
+Pitfall found while measuring: a debug binary reads `assets/settings/default.json` from the checkout that contains the **executable** (`util::dev_repo_root`, walks up from `current_exe`), not from the tree it was compiled from. Running a `target/dev` build out of another worktree's target dir therefore measures that worktree's defaults (the first attempt showed `api.zed.dev` x3 for exactly this reason). Swap the merged `default.json` into the worktree that owns the target dir for the run, then restore it.
+
+## Inventory: hosts a build can contact, and why
+
+Everything below is off or inert with the fork defaults unless noted; "setting" is what turns it on.
+
+| Host | Purpose | Trigger | Fork default |
+|---|---|---|---|
+| `zed.dev`, `api.zed.dev`, `cloud.zed.dev` (all derived from `server_url`) | sign-in, cloud LLM provider, extension API, telemetry, auto-update, collab, edit predictions (Zed), web search | user action or startup | `server_url` -> `http://127.0.0.1:1` (D-02): inert |
+| `cdn.agentclientprotocol.com`, `raw.githubusercontent.com/agentclientprotocol/registry` (icons) | external agent registry | Agent Registry page; startup only if `agent.registry_fetch_on_startup` | no startup fetch (D-13) |
+| `api.github.com`, `github.com` (releases) | language server and tool downloads, Copilot sign-in | opening files that need a server; user enabling Copilot | on demand; not Zed-owned |
+| `registry.npmjs.org`, `nodejs.org` | Node runtime and npm-installed language servers | on demand | on demand; not Zed-owned |
+| `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `api.x.ai`, `api.deepseek.com`, `api.mistral.ai`, `codestral.mistral.ai`, `openrouter.ai`, `ai-gateway.vercel.sh`, `opencode.ai`, Bedrock endpoints | language model providers | only after the user configures a key | no key, no traffic |
+| `localhost:11434` (Ollama), `:1234` (LM Studio), `:8080` (llama.cpp) | local model discovery | startup, while the provider is registered | loopback only |
+| user-configured `openai_compatible` / `anthropic_compatible` `api_url` | custom providers | configuration | none configured |
+| `agent.web_search.searxng_url` | agent web search | configuration (https or loopback) | not set |
+| `telemetry.endpoint`, `telemetry.otlp.endpoint` | telemetry sinks | `metrics` true and a sink configured | sink `none` (D-10) |
+| `extension_registries` URLs | extension search/install/update | configuration; extensions page | none configured; check on startup off (D-08) |
+| remote server download (`cloud.zed.dev`) | remote development | only if `allow_remote_server_download` | off; bundled server used |
+| docs/community links | opened in the browser on click | user action | not requests from Zed |
+
+Not measured: the agent panel with a local model, the extensions page, SSH remote connect, language-server downloads on real projects.
+
 ## Positive control: same binary, settings re-enabling upstream defaults (`script/fork-net-capture/upstream-defaults.json`)
 
 `telemetry.metrics/diagnostics` true, `server_url` `https://zed.dev`, `auto_update` true, `auto_install_extensions {html}`, `suggest_extensions` true.

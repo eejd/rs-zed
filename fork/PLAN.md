@@ -223,6 +223,12 @@ Work:
 5. Edit predictions: default `provider: "none"`; document Ollama/OpenAI-compatible/Codestral paths; Copilot is a third-party service the user may enable.
 6. Network inventory doc: every host the build can contact and why (language servers, ACP registry CDN, GitHub, user-configured providers).
 
+**Implemented (2026-12-13)**, one L branch `fork/ai-local-first` (two commits):
+1. Mechanisms, upstream defaults unchanged: `language_models."zed.dev".enabled` (registers/unregisters the cloud provider at runtime; agent-panel onboarding without it shows provider setup, no plans/sign-in); `agent.web_search.searxng_url` (SearXNG provider in `web_search_providers`, preferred over the cloud one, works with any model; `search_web` is only offered when a backend exists, `WebSearchTool::supports_provider` is now provider-independent); `agent.registry_fetch_on_startup`.
+2. Fork defaults D-11 `zed.dev.enabled: false`, D-12 `edit_predictions.provider: "none"`, D-13 `agent.registry_fetch_on_startup: false`. `agent.default_model` stays `zed.dev/claude-sonnet-4` on purpose: with the cloud provider absent that selection resolves to nothing and the registry falls back to the first authenticated provider (test `test_configured_default_from_an_unregistered_provider_falls_back`), and the key cannot be removed (unwrapped).
+Tests that depended on the old defaults now set them (edit_prediction changes the *defaults*, because `zed_edit_predictions_off_for_plan` distinguishes explicit user choice).
+Network inventory: `fork/NETWORK.md` (run 3 and the host table). Not done: Copilot stays user-enabled; an `ollama` default model is not preselected (model names are user-specific); end-to-end agent run with a local model not performed here.
+
 ## 9. WS7 identity, targets, packaging
 
 - **Identity patch (target branches only):** product name, bundle id (`crates/zed/Cargo.toml:286-315` `identifier = "dev.zed.Zed*"`), URL scheme `zed://`, CLI binary name, About/menu strings, `release_channel` display names, Info.plist, icons, notification ids (`dev.zed.Oops`, `zed/src/main.rs:1181`), docs URL (`release_channel/src/lib.rs:10`), status/merch URLs and "Jobs" menu (`zed/src/zed.rs:114-115`, `app_menus.rs:322,335`). Must co-install with real Zed (blocked by O1).
