@@ -389,6 +389,22 @@ Define extensions which should be installed (`true`) or never installed (`false`
 }
 ```
 
+## Check Extensions On Startup
+
+- Description: Whether to contact the extension registry on startup to install `auto_install_extensions` and to check installed extensions for updates. When `false`, the registry is only contacted on request: when the extensions page is opened, an extension is installed, or the `zed: check extension updates` action is run.
+- Setting: `check_extensions_on_startup`
+- Default: `true`
+
+**Options**
+
+`boolean` values
+
+```json [settings]
+{
+  "check_extensions_on_startup": false
+}
+```
+
 ## Auto Update extensions
 
 - Description: Disable auto-updates for specific extensions.
