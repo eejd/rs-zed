@@ -36,9 +36,9 @@ lazy loading of already-installed wasm extensions. If lazy wasm instantiation wa
 
 | # | Question | Blocks |
 |---|---|---|
-| O1 | Product name, bundle id, URL scheme, CLI binary name (the MacPorts name `zed` is taken by an unrelated textproc port) | WS7 identity patch, port. Everything else uses `<product>`. |
-| O2 | Which extension registries ship enabled by default (none / upstream live API / our mirror)? | WS5 defaults only. |
-| O3 | Remote host OS/arch matrix to bundle: macOS arm64+x86_64 only, or also Linux x86_64/aarch64 (cross-built)? | WS6 packaging scope. |
+| O1 | **Decided 2026-12-13:** product `zaphod`, CLI `zaphod`, URL scheme `zaphod://`, bundle id `org.sibeling.app.zaphod`, MacPorts port `zaphod` (not found in MacPorts). Product name, CLI and scheme were originally open (the MacPorts name `zed` is taken by an unrelated textproc port). | WS7 identity patch, port. Everything else uses `<product>`. |
+| O2 | **Decided 2026-12-13: none.** Which extension registries ship enabled by default (none / upstream live API / our mirror)? | WS5 defaults only. |
+| O3 | **Decided 2026-12-13: macOS arm64, Linux x86_64 and Linux aarch64** (musl; no macOS x86_64). Remote hosts in use: Linux containers (docker/podman), academic clusters and workstations, personal macOS nodes. Remote host OS/arch matrix to bundle: macOS arm64+x86_64 only, or also Linux x86_64/aarch64 (cross-built)? | WS6 packaging scope. |
 | O4 | Which planned features are upstream-bound vs local-only | per-feature base branch. |
 
 ## 4. Workstreams
