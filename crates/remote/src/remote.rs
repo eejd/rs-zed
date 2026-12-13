@@ -1,3 +1,4 @@
+pub mod bundled_server;
 pub mod command;
 pub mod json_log;
 pub mod protocol;
