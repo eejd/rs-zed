@@ -791,6 +791,17 @@ pub struct TelemetrySettingsContent {
     ///
     /// Default: false
     pub anthropic_retention: Option<bool>,
+    /// Where queued telemetry events are sent. Events are only queued if `metrics` is
+    /// true; with `none` they are still written to the local telemetry log but sent nowhere.
+    ///
+    /// Default: zed
+    pub sink: Option<TelemetrySink>,
+    /// With the `zed` sink, the URL that events are POSTed to instead of Zed's telemetry
+    /// endpoint. Must be `https`, or `http` on a loopback address; any other value is
+    /// refused and nothing is sent.
+    ///
+    /// Default: null
+    pub endpoint: Option<String>,
 }
 
 impl Default for TelemetrySettingsContent {
@@ -799,8 +810,23 @@ impl Default for TelemetrySettingsContent {
             diagnostics: Some(true),
             metrics: Some(true),
             anthropic_retention: Some(false),
+            sink: Some(TelemetrySink::Zed),
+            endpoint: None,
         }
     }
+}
+
+/// The destination of telemetry events.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetrySink {
+    /// Zed's telemetry API (or `telemetry.endpoint`).
+    #[default]
+    Zed,
+    /// Nowhere: queued events are dropped after being written to the local log.
+    None,
 }
 
 #[with_fallible_options]
