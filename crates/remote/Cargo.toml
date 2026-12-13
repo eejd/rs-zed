@@ -28,6 +28,7 @@ fs = { workspace = true, optional = true }
 futures.workspace = true
 gpui.workspace = true
 log = { workspace = true, features = ["kv_unstable_std"] }
+object = { version = "0.39.1", default-features = false, features = ["read", "std"] }
 parking_lot.workspace = true
 paths.workspace = true
 release_channel.workspace = true
@@ -46,3 +47,4 @@ which.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+object = { version = "0.39.1", default-features = false, features = ["write"] }

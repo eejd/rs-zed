@@ -274,6 +274,15 @@ fn handle_rpc_messages_over_child_process_stdio(
     })
 }
 
+/// Whether the developer explicitly asked for a locally built or copied server,
+/// which then takes precedence over a bundled one.
+#[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
+fn source_build_requested() -> bool {
+    std::env::var("ZED_COPY_REMOTE_SERVER").is_ok()
+        || std::env::var("ZED_BUILD_REMOTE_SERVER")
+            .is_ok_and(|mode| !matches!(mode.as_str(), "never" | "false" | "no" | "off" | "0"))
+}
+
 #[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
 async fn build_remote_server_from_source(
     platform: &crate::RemotePlatform,
