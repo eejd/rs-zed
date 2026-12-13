@@ -405,6 +405,25 @@ Define extensions which should be installed (`true`) or never installed (`false`
 }
 ```
 
+## Extension Registries
+
+- Description: Registries that extensions are searched in, installed from and updated from. Only honored in user settings. When empty, Zed's extension API (derived from `server_url`) is used. Each entry has an `id` (recorded as the origin of installed extensions), a `kind` (`zed_api` or `static_index`), a `url` (`https`, or `http` on a loopback address), an optional `enabled` (default `true`) and an optional `priority` (default `100`; lower numbers win when several registries offer the same extension). Extensions are only updated from the registry they were installed from. Extensions installed before registries were configured count as coming from a registry with id `zed`.
+- Setting: `extension_registries`
+- Default: `[]`
+
+**Options**
+
+- `zed_api`: `url` is the base URL, used verbatim (for example `https://ext.example.org`), serving `/extensions`, `/extensions/updates`, `/extensions/{id}` and the download endpoints.
+- `static_index`: `url` is an `index.json` listing every extension version with `download_url` (absolute or relative to the index) and `sha256` of the archive. The archive is rejected if its checksum does not match.
+
+```json [settings]
+{
+  "extension_registries": [
+    { "id": "mirror", "kind": "static_index", "url": "https://example.org/ext/index.json", "priority": 20 }
+  ]
+}
+```
+
 ## Auto Update extensions
 
 - Description: Disable auto-updates for specific extensions.

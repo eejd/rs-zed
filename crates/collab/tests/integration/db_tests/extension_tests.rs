@@ -126,6 +126,7 @@ async fn test_get_extension(db: &Arc<Database>) {
             },
             published_at: t0_chrono,
             download_count: 0,
+            registry: None,
         })
     );
 }
