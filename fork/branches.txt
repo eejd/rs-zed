@@ -12,3 +12,4 @@ fork/decouple-extensions   L  dev,macports  feat/extension-on-request
 feat/extension-registries  L  dev,macports  feat/extension-on-request
 feat/remote-server-bundled L  dev,macports  -
 fork/ai-local-first        L  dev,macports  -
+fork/no-minidump           L  dev,macports  -

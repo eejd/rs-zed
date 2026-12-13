@@ -76,8 +76,17 @@ So the harness does observe Zed-owned traffic when upstream defaults are on (tel
 - Server upload uses the bundled binary (`$ZED_REMOTE_SERVER_DIR`, `<exe>/../Resources/remote-server`, `<exe>/../libexec/<name>/remote-server`, build-time `REMOTE_SERVER_DIR`); downloading from the release server (`cloud.zed.dev`) happens only with `allow_remote_server_download: true` (default false in the fork).
 - The remote server keeps its own `reqwest` client for language-server and tool downloads on the remote host; that traffic originates on the remote machine, not from Zed-owned services.
 
+## Minidump reporting disabled (WS11, `fork/no-minidump`)
+Debug `zaphod` built with `ZED_MINIDUMP_ENDPOINT=http://ws11-build.invalid/minidump`, run on a local macOS GUI session for 40 s with isolated HOME, `ZED_RELEASE_CHANNEL=stable`, `ZED_GENERATE_MINIDUMPS=1`, `ZED_MINIDUMP_ENDPOINT=http://ws11-runtime.invalid/minidump`, `ZED_STATELESS=1`, diagnostics enabled in settings, and a valid queued `ws11.dmp`/`ws11.json` fixture, behind the refusing proxy:
+- Startup reached reliability initialization (`memory usage: resident` logged); no `spawning crash handler process`, `connected to crash handler process` or `panic handler registered`.
+- Fixture files unchanged (sha verified); zero proxy requests to either minidump host; positive-control GET `ws11-control.invalid/proxy-ready` was recorded.
+- Proxy saw only loopback model probes (`localhost:8080`, `:1234`, `:11434`); no non-loopback sockets sampled.
+- Direct `--crash-handler` on `zaphod` and `remote-server` exits 1 with `Minidump crash reporting is disabled in this build` and creates no socket.
+
+Limits: single 40 s startup sample; the remote-server `GetCrashFiles` handler and SSH/WSL/container paths were not exercised live (older installed server binaries are WS12).
+
 ## Limits of this evidence
-- Debug build on channel `dev`: update polling and the crash handler are off on `dev` regardless (`release_channel/src/lib.rs:201`, `client/src/telemetry.rs:99-103`); stable-channel behavior needs a stable build (use `ZED_RELEASE_CHANNEL`/`RELEASE_CHANNEL` at compile time) and is covered by `auto_update=false` and `ZED_UPDATE_EXPLANATION` rather than by this run.
+- Debug build on channel `dev`: update polling is off on `dev` regardless (`release_channel/src/lib.rs:201`). The crash handler is off in every channel since `fork/no-minidump` (`MINIDUMP_REPORTING_ENABLED = false`, `client/src/telemetry.rs`), even with `ZED_MINIDUMP_ENDPOINT` or `ZED_GENERATE_MINIDUMPS` set; stable-channel behavior needs a stable build (use `ZED_RELEASE_CHANNEL`/`RELEASE_CHANNEL` at compile time) and is covered by `auto_update=false` and `ZED_UPDATE_EXPLANATION` rather than by this run.
 - Only startup was exercised. Not yet covered: agent panel with a local model, extensions page opened, SSH remote connect, sign-in click (hidden by D-07), language-server downloads when opening real projects (expected to go to GitHub/upstream hosts, not Zed-owned).
 - CONNECT tunnels show host and port only, not paths.
 - Epic acceptance criterion 1 asks for 30 minutes on the packaged build; this is the 6-minute precursor.
