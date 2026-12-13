@@ -111,8 +111,8 @@ use zed_actions::{
 };
 
 const DOCS_URL: &str = "https://zed.dev/docs/";
-const STATUS_URL: &str = "https://status.zed.dev";
-const MERCH_URL: &str = "https://merch.zed.dev/";
+const STATUS_URL: &str = "https://github.com/eejd/rs-zed/issues";
+const MERCH_URL: &str = "https://github.com/eejd/rs-zed";
 
 pub struct CrashHandler(pub Arc<crashes::Client>);
 

@@ -122,6 +122,17 @@ impl std::fmt::Debug for OpenRequestKind {
     }
 }
 
+/// The URL scheme this build registers with the operating system. Links with it are handled
+/// as the `zed://` links the rest of the code knows.
+const URL_SCHEME_PREFIX: &str = "zaphod://";
+
+fn canonical_url(url: String) -> String {
+    match url.strip_prefix(URL_SCHEME_PREFIX) {
+        Some(rest) => format!("zed://{rest}"),
+        None => url,
+    }
+}
+
 impl OpenRequest {
     pub fn is_focus_app_only(&self) -> bool {
         matches!(self.kind, Some(OpenRequestKind::FocusApp))
@@ -155,6 +166,7 @@ impl OpenRequest {
         }
 
         for url in request.urls {
+            let url = canonical_url(url);
             if let Some(server_name) = url.strip_prefix("zed-cli://") {
                 this.kind = Some(OpenRequestKind::CliConnection(connect_to_cli(server_name)?));
             } else if let Some(action_index) = url.strip_prefix("zed-dock-action://") {
@@ -1746,7 +1758,13 @@ mod tests {
     fn test_parse_focus_app_url(cx: &mut TestAppContext) {
         let _app_state = init_test(cx);
 
-        for url in ["zed://", "zed://open", "zed://open/"] {
+        for url in [
+            "zed://",
+            "zed://open",
+            "zed://open/",
+            "zaphod://",
+            "zaphod://open",
+        ] {
             let request = cx.update(|cx| {
                 OpenRequest::parse(
                     RawOpenRequest {
