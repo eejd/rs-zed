@@ -387,9 +387,14 @@ mod tests {
             assert!(read(&bytes, linux_arm()).is_err(), "{payload:?}");
         }
 
-        let oversized = vec![b'a'; 5000];
-        let bytes = elf(Architecture::Aarch64, Some((".zedver", &oversized)));
-        assert!(read(&bytes, linux_arm()).is_err());
+        // The record itself is valid; only the section size decides.
+        let padded = |size: usize| {
+            let mut data = RECORD.to_vec();
+            data.resize(size, 0);
+            elf(Architecture::Aarch64, Some((".zedver", &data)))
+        };
+        assert!(read(&padded(4096), linux_arm()).is_ok());
+        assert!(read(&padded(4097), linux_arm()).is_err());
         assert!(read(b"not an executable", linux_arm()).is_err());
     }
 
