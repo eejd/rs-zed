@@ -1041,22 +1041,24 @@ impl SshRemoteConnection {
         let dst_path =
             paths::remote_server_dir_relative().join(RelPath::from_unix_str(&binary_name).unwrap());
 
-        let binary_exists_on_server = server_binary_responded(
-            self.socket
-                .run_command(
-                    self.ssh_shell_kind,
-                    &dst_path.display(self.path_style()),
-                    &["version"],
-                    false,
-                )
-                .await,
-        );
+        let executor = cx.background_executor().clone();
+        let expected = super::server_version::ServerVersion {
+            channel: release_channel,
+            version,
+        };
+        let dst_string = dst_path.display(self.path_style()).into_owned();
+        let server_is_current =
+            super::server_version::cached_server_is_current(&expected, true, &executor, |args| {
+                self.socket
+                    .run_command(self.ssh_shell_kind, &dst_string, args, false)
+            })
+            .await;
 
         #[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
         if let Some(remote_server_path) = super::build_remote_server_from_source(
             &self.ssh_platform,
             delegate.as_ref(),
-            binary_exists_on_server,
+            server_is_current,
             cx,
         )
         .await?
@@ -1076,7 +1078,7 @@ impl SshRemoteConnection {
             return Ok(dst_path.into());
         }
 
-        if binary_exists_on_server {
+        if server_is_current {
             return Ok(dst_path.into());
         }
 
@@ -1786,23 +1788,6 @@ impl SshSocket {
     }
 }
 
-/// Whether running `<server binary> version` on the remote shows that the binary exists.
-///
-/// The exit status alone is not enough: some SSH servers report 0 for every command
-/// (Tailscale SSH on macOS, tailscale/tailscale#18256), so a missing binary looks like
-/// a successful run. The server always prints its version, so empty output means it
-/// did not run.
-fn server_binary_responded(version_output: Result<String>) -> bool {
-    match version_output {
-        Ok(output) if output.trim().is_empty() => {
-            log::warn!("remote server binary printed no version despite a successful exit status");
-            false
-        }
-        Ok(_) => true,
-        Err(_) => false,
-    }
-}
-
 async fn command_output(mut command: Command, input: Option<&[u8]>) -> Result<String> {
     let (output, write_result) = if let Some(input) = input {
         let mut child = command.kill_on_drop(true).spawn()?;
@@ -1817,7 +1802,7 @@ async fn command_output(mut command: Command, input: Option<&[u8]>) -> Result<St
             result
         })
     } else {
-        (command.output().await, Ok(()))
+        (command.kill_on_drop(true).output().await, Ok(()))
     };
     let output = output?;
     log::debug!("{command:?}: {output:?}");
@@ -2802,15 +2787,6 @@ mod tests {
         .join("\0");
         assert_eq!(RemoteEnvironment::parse_windows(&output)?.shell, "cmd.exe");
         Ok(())
-    }
-
-    #[test]
-    fn server_binary_must_print_its_version() {
-        assert!(server_binary_responded(Ok("1.2.3\n".into())));
-        assert!(server_binary_responded(Ok("0123abc\n".into())));
-        assert!(!server_binary_responded(Ok(String::new())));
-        assert!(!server_binary_responded(Ok("\n".into())));
-        assert!(!server_binary_responded(Err(anyhow!("exit status 127"))));
     }
 
     #[test]
