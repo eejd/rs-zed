@@ -1,10 +1,18 @@
-use std::{future, sync::Arc, time::Duration};
+use std::{
+    future,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use fs::FakeFs;
-use gpui::TestAppContext;
+use gpui::{BorrowAppContext as _, TestAppContext};
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use project::{AgentRegistryStore, RegistryAgent};
 use serde_json::json;
+use settings::SettingsStore;
 
 use crate::init_test;
 
@@ -172,4 +180,41 @@ async fn registry_refresh_preserves_optional_binary_checksums(cx: &mut TestAppCo
         );
         assert_eq!(store.fetch_error(), None);
     });
+}
+
+#[gpui::test]
+async fn registry_is_not_fetched_at_startup_when_disabled_but_is_on_request(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .agent
+                    .get_or_insert_default()
+                    .registry_fetch_on_startup = Some(false);
+            });
+        });
+    });
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let fs = FakeFs::new(cx.executor());
+    let http_client = FakeHttpClient::create({
+        let requests = requests.clone();
+        move |_| {
+            requests.fetch_add(1, Ordering::SeqCst);
+            future::pending::<anyhow::Result<Response<AsyncBody>>>()
+        }
+    }) as Arc<dyn HttpClient>;
+
+    let registry_store =
+        cx.update(|cx| AgentRegistryStore::init_global(cx, fs.clone(), http_client));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    registry_store.update(cx, |store, _| assert!(!store.is_fetching()));
+
+    registry_store.update(cx, |store, cx| store.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }

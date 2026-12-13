@@ -89,6 +89,7 @@ impl CloudLlmTokenProvider for ClientTokenProvider {
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct ZedDotDevSettings {
+    pub enabled: bool,
     pub available_models: Vec<AvailableModel>,
 }
 

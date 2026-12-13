@@ -874,4 +874,33 @@ mod tests {
 
         assert_eq!(registry.read(cx).visible_providers().len(), 1);
     }
+
+    #[gpui::test]
+    async fn test_configured_default_from_an_unregistered_provider_falls_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let registry = cx.new(|_| LanguageModelRegistry::default());
+        let provider = Arc::new(FakeLanguageModelProvider::default());
+        registry.update(cx, |registry, cx| {
+            registry.register_provider(provider.clone(), cx);
+            registry.set_should_use_fallback(true);
+        });
+        cx.update(|cx| provider.authenticate(cx)).await.unwrap();
+
+        registry.update(cx, |registry, cx| {
+            // The settings name a model of a provider that is not registered.
+            registry.select_default_model(
+                Some(&SelectedModel {
+                    provider: ZED_CLOUD_PROVIDER_ID,
+                    model: LanguageModelId("claude-sonnet-4".into()),
+                }),
+                cx,
+            );
+            assert!(registry.default_model().is_none());
+
+            registry.refresh_fallback_model(cx);
+            let default_model = registry.default_model().expect("a fallback model");
+            assert_eq!(default_model.provider_id, provider.id());
+        });
+    }
 }

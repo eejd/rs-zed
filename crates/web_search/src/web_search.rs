@@ -58,10 +58,28 @@ impl WebSearchRegistry {
         }
     }
 
+    /// Makes an already registered provider the active one.
+    pub fn set_active_provider(&mut self, id: &WebSearchProviderId) {
+        if let Some(provider) = self.providers.get(id) {
+            self.active_provider = Some(provider.clone());
+        }
+    }
+
+    /// Whether web search is available at all. Safe to call before the registry exists.
+    pub fn has_active_provider(cx: &App) -> bool {
+        cx.try_global::<GlobalWebSearchRegistry>()
+            .is_some_and(|registry| registry.0.read(cx).active_provider.is_some())
+    }
+
     pub fn unregister_provider(&mut self, id: WebSearchProviderId) {
         self.providers.remove(&id);
         if self.active_provider.as_ref().map(|provider| provider.id()) == Some(id) {
-            self.active_provider = None;
+            // Fall back to another registered provider, in a stable order.
+            self.active_provider = self
+                .providers
+                .iter()
+                .min_by(|a, b| a.0.cmp(b.0))
+                .map(|(_, provider)| provider.clone());
         }
     }
 }

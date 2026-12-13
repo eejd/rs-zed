@@ -1176,6 +1176,16 @@
   "agent": {
     // Whether the inline assistant should use streaming tools, when available
     "inline_assistant_use_streaming_tools": true,
+    // Whether to fetch the external agent registry (cdn.agentclientprotocol.com) at
+    // startup when no cached copy exists. It is still fetched when the Agent Registry
+    // page is opened.
+    "registry_fetch_on_startup": true,
+    // Web search backends for the agent's `search_web` tool, besides Zed's cloud service.
+    "web_search": {
+      // Base URL of a SearXNG instance with the JSON output format enabled, for example
+      // "http://localhost:8080". Must be https, or http on a loopback address.
+      "searxng_url": null,
+    },
     // Whether to include project rules files (AGENTS.md, CLAUDE.md, .rules, etc.)
     // in the prompt when generating git commit messages.
     "commit_message_include_project_rules": true,

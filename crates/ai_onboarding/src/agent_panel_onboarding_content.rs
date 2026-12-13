@@ -52,8 +52,49 @@ impl AgentPanelOnboarding {
     }
 }
 
+impl AgentPanelOnboarding {
+    /// Zed's cloud provider is absent from the registry when it is disabled, in which case
+    /// there are no plans, trials or sign-in to talk about.
+    fn cloud_provider_available(cx: &App) -> bool {
+        LanguageModelRegistry::read_global(cx)
+            .provider(&ZED_CLOUD_PROVIDER_ID)
+            .is_some()
+    }
+
+    fn render_without_cloud_provider(&self) -> AgentPanelOnboardingCard {
+        let dismiss = self.continue_with_zed_ai.clone();
+        AgentPanelOnboardingCard::new()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(Headline::new("Set up an AI provider"))
+                    .child(
+                        Label::new(
+                            "Use a local model server such as Ollama, LM Studio or llama.cpp, or an API key from a provider of your choice.",
+                        )
+                        .color(Color::Muted)
+                        .mb_2(),
+                    )
+                    .child(
+                        Button::new("continue-without-cloud-provider", "Continue")
+                            .full_width()
+                            .style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                            .on_click(move |_, window, cx| dismiss(window, cx)),
+                    ),
+            )
+            .when(!self.has_configured_providers, |this| {
+                this.child(ApiKeysWithoutProviders::new())
+            })
+    }
+}
+
 impl Render for AgentPanelOnboarding {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !Self::cloud_provider_available(cx) {
+            return self.render_without_cloud_provider();
+        }
+
         let enrolled_in_trial = self
             .user_store
             .read(cx)

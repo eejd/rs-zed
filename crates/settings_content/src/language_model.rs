@@ -555,6 +555,11 @@ pub struct XaiAvailableModel {
 #[with_fallible_options]
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema, MergeFrom)]
 pub struct ZedDotDevSettingsContent {
+    /// Whether the Zed cloud provider (`zed.dev`) is registered. When false it is absent from
+    /// the provider list, model pickers and onboarding.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
     pub available_models: Option<Vec<ZedDotDevAvailableModel>>,
 }
 
