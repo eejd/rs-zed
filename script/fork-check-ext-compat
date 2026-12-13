@@ -2,13 +2,14 @@
 # Asserts that the extension compatibility surface of a ref equals upstream's (fork/PLAN.md 6.4):
 # SchemaVersion::CURRENT, schema_version_range, wasm_api_version_range, and the WIT API files.
 #
-#   script/fork-check-ext-compat [REF]     REF defaults to HEAD; compared with $FORK_UPSTREAM/main
+#   script/fork-check-ext-compat [REF [BASE]]   REF defaults to HEAD; BASE defaults to $FORK_UPSTREAM/main.
+#                                               For target/macports pass the release tag as BASE.
 #
 # Exits non-zero and prints the differing part if anything diverges.
 set -euo pipefail
 
 ref="${1:-HEAD}"
-upstream="${FORK_UPSTREAM:-upstream}/main"
+upstream="${2:-${FORK_UPSTREAM:-upstream}/main}"
 
 manifest=crates/extension/src/extension_manifest.rs
 host=crates/extension_host/src/extension_host.rs
