@@ -15642,6 +15642,7 @@ dependencies = [
  "futures 0.3.34",
  "gpui",
  "log",
+ "object 0.39.1",
  "parking_lot",
  "paths",
  "release_channel",

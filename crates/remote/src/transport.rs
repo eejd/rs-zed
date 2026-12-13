@@ -18,6 +18,7 @@ use util::command::Child;
 pub mod docker;
 #[cfg(any(test, feature = "test-support"))]
 pub mod mock;
+pub(crate) mod server_version;
 pub mod ssh;
 pub mod wsl;
 
@@ -25,7 +26,8 @@ pub mod wsl;
 /// reuses a server uploaded by a different build of the same version.
 fn commit_sha_file_suffix(release_channel: ReleaseChannel, cx: &mut AsyncApp) -> String {
     match release_channel {
-        // Dev builds always upload; nightly names already include the commit.
+        // Dev builds share one `build` slot (reuse is decided by the freshness
+        // check); nightly names already include the commit.
         ReleaseChannel::Dev | ReleaseChannel::Nightly => String::new(),
         _ => cx
             .update(|cx| AppCommitSha::try_global(cx))
@@ -272,11 +274,20 @@ fn handle_rpc_messages_over_child_process_stdio(
     })
 }
 
+/// Whether the developer explicitly asked for a locally built or copied server,
+/// which then takes precedence over a bundled one.
+#[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
+fn source_build_requested() -> bool {
+    std::env::var("ZED_COPY_REMOTE_SERVER").is_ok()
+        || std::env::var("ZED_BUILD_REMOTE_SERVER")
+            .is_ok_and(|mode| !matches!(mode.as_str(), "never" | "false" | "no" | "off" | "0"))
+}
+
 #[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
 async fn build_remote_server_from_source(
     platform: &crate::RemotePlatform,
     delegate: &dyn crate::RemoteClientDelegate,
-    binary_exists_on_server: bool,
+    server_is_current: bool,
     cx: &mut AsyncApp,
 ) -> Result<Option<std::path::PathBuf>> {
     use std::env::VarError;
@@ -302,10 +313,12 @@ async fn build_remote_server_from_source(
     if let "never" = &*build_remote_server {
         return Ok(None);
     } else if let "false" | "no" | "off" | "0" = &*build_remote_server {
-        if binary_exists_on_server {
+        if server_is_current {
             return Ok(None);
         }
-        log::warn!("ZED_BUILD_REMOTE_SERVER is disabled, but no server binary exists on the server")
+        log::warn!(
+            "ZED_BUILD_REMOTE_SERVER is disabled, but no current server binary exists on the server"
+        )
     }
 
     async fn run_cmd(command: &mut Command) -> Result<()> {

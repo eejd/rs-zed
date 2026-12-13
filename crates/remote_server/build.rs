@@ -2,6 +2,7 @@
 use std::process::Command;
 
 const ZED_MANIFEST: &str = include_str!("../zed/Cargo.toml");
+const ZED_RELEASE_CHANNEL_FILE: &str = include_str!("../zed/RELEASE_CHANNEL");
 
 fn main() {
     let zed_cargo_toml =
@@ -12,6 +13,18 @@ fn main() {
         .and_then(toml_edit::Item::as_str)
         .expect("zed Cargo.toml must declare a package version string");
     println!("cargo:rustc-env=ZED_PKG_VERSION={version}");
+
+    // Same precedence as the `release_channel` crate's compiled channel.
+    println!("cargo:rerun-if-env-changed=ZED_RELEASE_CHANNEL");
+    println!("cargo:rerun-if-changed=../zed/RELEASE_CHANNEL");
+    let channel = std::env::var("ZED_RELEASE_CHANNEL")
+        .unwrap_or_else(|_| ZED_RELEASE_CHANNEL_FILE.to_string());
+    let channel = channel.trim();
+    assert!(
+        matches!(channel, "dev" | "nightly" | "preview" | "stable"),
+        "invalid release channel {channel:?}"
+    );
+    println!("cargo:rustc-env=ZED_COMPILED_SERVER_CHANNEL={channel}");
     println!(
         "cargo:rustc-env=TARGET={}",
         std::env::var("TARGET").unwrap()

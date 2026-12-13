@@ -212,6 +212,18 @@ impl WslRemoteConnection {
         .map(|_| ())
     }
 
+    /// Runs the installed remote server directly (no shell) from its home-relative
+    /// path, returning its untrimmed stdout.
+    async fn run_server_version(&self, program: &str, args: &[&str]) -> Result<String> {
+        run_wsl_command_raw(wsl_command_impl(
+            &self.connection_options,
+            program,
+            args,
+            true,
+        ))
+        .await
+    }
+
     async fn ensure_server_binary(
         &self,
         delegate: &Arc<dyn RemoteClientDelegate>,
@@ -242,19 +254,35 @@ impl WslRemoteConnection {
                 .map_err(|e| e.context("Failed to create directory"))?;
         }
 
-        let binary_exists_on_server = self
-            .run_wsl_command(&dst_path.display(PathStyle::Unix), &["version"])
-            .await
-            .is_ok();
+        let executor = cx.background_executor().clone();
+        let bundle = crate::bundled_server::bundled_remote_server(&self.platform);
+        let expected = super::server_version::ServerVersion {
+            channel: release_channel,
+            version,
+        };
+        let dst_string = dst_path.display(PathStyle::Unix).into_owned();
+        let mut probe = |args: &'static [&'static str]| self.run_server_version(&dst_string, args);
+        // A bundled artifact carries its own version and is compared against below;
+        // without one the app's version is the baseline and older caches are tolerated.
+        let unbundled_current = match bundle {
+            None => Some(
+                super::server_version::cached_server_is_current(
+                    &expected, true, &executor, &mut probe,
+                )
+                .await,
+            ),
+            Some(_) => None,
+        };
 
         #[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
-        if let Some(remote_server_path) = super::build_remote_server_from_source(
-            &self.platform,
-            delegate.as_ref(),
-            binary_exists_on_server,
-            cx,
-        )
-        .await?
+        if (bundle.is_none() || super::source_build_requested())
+            && let Some(remote_server_path) = super::build_remote_server_from_source(
+                &self.platform,
+                delegate.as_ref(),
+                unbundled_current.unwrap_or(true),
+                cx,
+            )
+            .await?
         {
             let tmp_path = paths::remote_server_dir_relative().join(
                 &RelPath::from_unix_str(&format!(
@@ -271,11 +299,23 @@ impl WslRemoteConnection {
             return Ok(dst_path.into());
         }
 
-        if binary_exists_on_server {
+        let server_is_current = match (&bundle, unbundled_current) {
+            (Some(bundled_path), _) => {
+                crate::bundled_server::cached_server_matches_bundle(
+                    bundled_path,
+                    self.platform,
+                    &executor,
+                    &mut probe,
+                )
+                .await?
+            }
+            (None, current) => current.unwrap_or_default(),
+        };
+        if server_is_current {
             return Ok(dst_path.into());
         }
 
-        if let Some(bundled_path) = crate::bundled_server::bundled_remote_server(&self.platform) {
+        if let Some(bundled_path) = bundle {
             let tmp_path = paths::remote_server_dir_relative().join(
                 &RelPath::from_unix_str(&format!(
                     "download-{}-{}",
@@ -784,25 +824,27 @@ pub fn wsl_path_to_windows_path(
     }
 }
 
-fn run_wsl_command_impl(
-    mut command: util::command::Command,
-) -> impl Future<Output = Result<String>> {
-    async move {
-        let output = command
-            .output()
-            .await
-            .with_context(|| format!("Failed to run command '{:?}'", command))?;
+fn run_wsl_command_impl(command: util::command::Command) -> impl Future<Output = Result<String>> {
+    async move { Ok(run_wsl_command_raw(command).await?.trim().to_owned()) }
+}
 
-        if !output.status.success() {
-            return Err(anyhow!(
-                "Command '{:?}' failed: {}",
-                command,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
+/// Runs `command`, returning its stdout untrimmed.
+async fn run_wsl_command_raw(mut command: util::command::Command) -> Result<String> {
+    let output = command
+        .kill_on_drop(true)
+        .output()
+        .await
+        .with_context(|| format!("Failed to run command '{:?}'", command))?;
 
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    if !output.status.success() {
+        return Err(anyhow!(
+            "Command '{:?}' failed: {}",
+            command,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
+
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Creates a new `wsl.exe` command that runs the given program with the given arguments.

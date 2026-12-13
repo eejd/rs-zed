@@ -86,6 +86,8 @@ pub enum Commands {
         identifier: String,
     },
     Version,
+    /// Prints the machine-readable artifact version record; see [`VERSION_RECORD`].
+    VersionInfo,
     Tcp {
         address: std::net::SocketAddr,
         timeout: u64,
@@ -133,6 +135,12 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
             smol::Unblock::new(std::io::stdout()),
             tcp::stdin_closed(),
         )),
+        Commands::VersionInfo => {
+            let record = std::str::from_utf8(std::hint::black_box(&VERSION_RECORD))
+                .context("version record is not UTF-8")?;
+            println!("{record}");
+            Ok(())
+        }
         Commands::Version => {
             let release_channel = *RELEASE_CHANNEL;
             match release_channel {
@@ -154,6 +162,38 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
         }
     }
 }
+
+macro_rules! version_record {
+    () => {
+        concat!(
+            "zed-remote-version-v1\t",
+            env!("ZED_COMPILED_SERVER_CHANNEL"),
+            "\t",
+            env!("ZED_PKG_VERSION")
+        )
+    };
+}
+
+const VERSION_RECORD_STR: &str = version_record!();
+
+/// Self-describing artifact version, `zed-remote-version-v1<TAB><channel><TAB><semver>`.
+///
+/// Stored in a dedicated object-file section so a client can read the identity
+/// of a bundled foreign-OS/architecture server without executing it. The bytes
+/// are exactly what `version-info` prints (plus a newline).
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__TEXT,__zedver"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".zedver"))]
+static VERSION_RECORD: [u8; VERSION_RECORD_STR.len()] = {
+    let mut record = [0u8; VERSION_RECORD_STR.len()];
+    let bytes = VERSION_RECORD_STR.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        record[i] = bytes[i];
+        i += 1;
+    }
+    record
+};
 
 pub static VERSION: LazyLock<String> = LazyLock::new(|| match *RELEASE_CHANNEL {
     ReleaseChannel::Stable | ReleaseChannel::Preview => env!("ZED_PKG_VERSION").to_owned(),

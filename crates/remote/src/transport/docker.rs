@@ -14,7 +14,6 @@ use std::{
     pin::pin,
     sync::Arc,
 };
-use util::ResultExt;
 use util::command::Stdio;
 use util::redact::{is_valid_environment_name, redact_command};
 use util::shell::ShellKind;
@@ -246,23 +245,38 @@ impl DockerExecConnection {
         let dst_path =
             paths::remote_server_dir_relative().join(RelPath::from_unix_str(&binary_name).unwrap());
 
-        let binary_exists_on_server = self
-            .run_docker_exec(
-                &dst_path.display(self.path_style()),
-                Some(&remote_dir_for_server),
-                &Default::default(),
-                &["version"],
-            )
-            .await
-            .is_ok();
+        let executor = cx.background_executor().clone();
+        let bundle = crate::bundled_server::bundled_remote_server(&remote_platform);
+        let expected = super::server_version::ServerVersion {
+            channel: release_channel,
+            version,
+        };
+        let dst_string = dst_path.display(self.path_style()).into_owned();
+        let empty_env = HashMap::default();
+        let mut probe = |args: &'static [&'static str]| {
+            self.run_docker_exec(&dst_string, Some(remote_dir_for_server), &empty_env, args)
+        };
+        // A bundled artifact carries its own version and is compared against below;
+        // without one the app's version is the baseline and older caches are tolerated.
+        let unbundled_current = match bundle {
+            None => Some(
+                super::server_version::cached_server_is_current(
+                    &expected, true, &executor, &mut probe,
+                )
+                .await,
+            ),
+            Some(_) => None,
+        };
+
         #[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
-        if let Some(remote_server_path) = super::build_remote_server_from_source(
-            &remote_platform,
-            delegate.as_ref(),
-            binary_exists_on_server,
-            cx,
-        )
-        .await?
+        if (bundle.is_none() || super::source_build_requested())
+            && let Some(remote_server_path) = super::build_remote_server_from_source(
+                &remote_platform,
+                delegate.as_ref(),
+                unbundled_current.unwrap_or(true),
+                cx,
+            )
+            .await?
         {
             let tmp_path = paths::remote_server_dir_relative().join(
                 RelPath::from_unix_str(&format!(
@@ -285,11 +299,23 @@ impl DockerExecConnection {
             return Ok(dst_path.into());
         }
 
-        if binary_exists_on_server {
+        let server_is_current = match (&bundle, unbundled_current) {
+            (Some(bundled_path), _) => {
+                crate::bundled_server::cached_server_matches_bundle(
+                    bundled_path,
+                    remote_platform,
+                    &executor,
+                    &mut probe,
+                )
+                .await?
+            }
+            (None, current) => current.unwrap_or_default(),
+        };
+        if server_is_current {
             return Ok(dst_path.into());
         }
 
-        if let Some(bundled_path) = crate::bundled_server::bundled_remote_server(&remote_platform) {
+        if let Some(bundled_path) = bundle {
             let tmp_path = paths::remote_server_dir_relative().join(
                 RelPath::from_unix_str(&format!(
                     "download-{}-{}",
@@ -431,7 +457,7 @@ impl DockerExecConnection {
             &args,
         )
         .await
-        .log_err();
+        .context("installing remote development server in container")?;
         Ok(())
     }
 
@@ -637,7 +663,7 @@ impl DockerExecConnection {
         for arg in args {
             command.arg(arg.as_ref());
         }
-        let output = command.output().await?;
+        let output = command.kill_on_drop(true).output().await?;
         log::debug!(
             "{}: {:?}",
             redact_arguments(self.docker_cli(), subcommand, args),
