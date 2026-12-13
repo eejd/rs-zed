@@ -505,7 +505,7 @@ mod tests {
             registry.read(cx).provider(&ZED_CLOUD_PROVIDER_ID).is_some()
         };
 
-        // Enabled by default.
+        set_enabled(true, cx);
         registry.update(cx, |registry, cx| {
             sync_cloud_provider(registry, &user_store, &client, cx)
         });

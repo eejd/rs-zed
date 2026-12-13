@@ -4163,10 +4163,12 @@ See [Choosing Language Servers](../configuring-languages.md#choosing-language-se
     "x_ai": {
       "api_url": "https://api.x.ai/v1"
     },
-    "zed.dev": {}
+    "zed.dev": { "enabled": true }
   }
 }
 ```
+
+`"zed.dev"."enabled"` controls whether Zed's cloud provider is registered. When `false` it is absent from the provider list and the agent panel offers provider setup instead of plans and sign-in.
 
 **Options**
 
@@ -7118,6 +7120,8 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | Setting                                | Default                                         | Description                                                                                           |
 | -------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `enabled`                              | `true`                                          | Enable the Agent Panel, unless `disable_ai` is enabled.                                               |
+| `registry_fetch_on_startup`            | `true`                                          | Fetch the external agent registry at startup when no cached copy exists. It is still fetched when the Agent Registry page is opened. |
+| `web_search.searxng_url`               | `null`                                          | Base URL of a SearXNG instance with the JSON output format enabled (`https`, or `http` on a loopback address). When set, the `search_web` tool uses it with any model. |
 | `button`                               | `true`                                          | Show the Agent Panel button in the status bar.                                                        |
 | `dock`                                 | `"left"`                                        | Dock on the `"left"`, `"right"`, or `"bottom"`.                                                       |
 | `default_height`                       | `320`                                           | Default height in pixels when bottom-docked.                                                          |

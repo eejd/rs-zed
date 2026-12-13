@@ -16,9 +16,24 @@ use settings::SettingsStore;
 
 use crate::init_test;
 
+/// The default is a packaging choice, so tests that depend on it set it.
+fn set_registry_fetch_on_startup(enabled: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .agent
+                    .get_or_insert_default()
+                    .registry_fetch_on_startup = Some(enabled);
+            });
+        });
+    });
+}
+
 #[gpui::test]
 async fn registry_refresh_times_out_when_fetch_never_completes(cx: &mut TestAppContext) {
     init_test(cx);
+    set_registry_fetch_on_startup(true, cx);
 
     let fs = FakeFs::new(cx.executor());
     let http_client =
@@ -49,6 +64,7 @@ async fn registry_refresh_does_not_block_sequentially_on_hung_icon_downloads(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
+    set_registry_fetch_on_startup(true, cx);
 
     let fs = FakeFs::new(cx.executor());
     let http_client = FakeHttpClient::create(|request| async move {
@@ -125,6 +141,7 @@ async fn registry_refresh_does_not_block_sequentially_on_hung_icon_downloads(
 #[gpui::test]
 async fn registry_refresh_preserves_optional_binary_checksums(cx: &mut TestAppContext) {
     init_test(cx);
+    set_registry_fetch_on_startup(true, cx);
 
     let checksum = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let fs = FakeFs::new(cx.executor());
@@ -187,16 +204,7 @@ async fn registry_is_not_fetched_at_startup_when_disabled_but_is_on_request(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content
-                    .agent
-                    .get_or_insert_default()
-                    .registry_fetch_on_startup = Some(false);
-            });
-        });
-    });
+    set_registry_fetch_on_startup(false, cx);
 
     let requests = Arc::new(AtomicUsize::new(0));
     let fs = FakeFs::new(cx.executor());

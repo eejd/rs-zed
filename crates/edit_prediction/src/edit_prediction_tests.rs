@@ -2907,6 +2907,7 @@ fn init_test_with_fake_client_and_legacy_data_collection(
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
+        use_zed_edit_prediction_provider(cx);
         disable_jumps_feature_flag(cx);
         zlog::init_test();
 
@@ -3541,7 +3542,25 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
+        use_zed_edit_prediction_provider(cx);
         disable_jumps_feature_flag(cx);
+    });
+}
+
+/// The default provider is a packaging choice (the fork defaults to none); these tests exercise
+/// Zed's provider as the default, so they change the defaults, not the user's settings.
+fn use_zed_edit_prediction_provider(cx: &mut App) {
+    let defaults = settings::test_settings();
+    let none = r#""provider":"none""#;
+    assert_eq!(
+        defaults.matches(none).count(),
+        1,
+        "expected the edit prediction provider to be the only `none` provider default"
+    );
+    SettingsStore::update_global(cx, |store, cx| {
+        store
+            .set_default_settings(&defaults.replace(none, r#""provider":"zed""#), cx)
+            .unwrap();
     });
 }
 

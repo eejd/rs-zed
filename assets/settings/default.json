@@ -1179,7 +1179,7 @@
     // Whether to fetch the external agent registry (cdn.agentclientprotocol.com) at
     // startup when no cached copy exists. It is still fetched when the Agent Registry
     // page is opened.
-    "registry_fetch_on_startup": true,
+    "registry_fetch_on_startup": false,
     // Web search backends for the agent's `search_web` tool, besides Zed's cloud service.
     "web_search": {
       // Base URL of a SearXNG instance with the JSON output format enabled, for example
@@ -1981,7 +1981,7 @@
     // Whether to show the edit prediction button in the status bar.
     "button": true,
     // Which edit prediction provider to use.
-    "provider": "zed",
+    "provider": "none",
     // Disable edit predictions for files matching these glob patterns.
     //
     // Use `"..."` to add patterns without repeating Zed's defaults. In project
@@ -2786,7 +2786,9 @@
     "x_ai": {
       "api_url": "https://api.x.ai/v1",
     },
-    "zed.dev": {},
+    // Whether Zed's cloud provider is registered. When false it is absent from the provider
+    // list and the agent panel offers provider setup instead of plans and sign-in.
+    "zed.dev": { "enabled": false },
   },
   "session": {
     // Whether or not to restore unsaved buffers on restart.
