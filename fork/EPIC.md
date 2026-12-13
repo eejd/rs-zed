@@ -39,7 +39,12 @@ lazy loading of already-installed wasm extensions. If lazy wasm instantiation wa
 | O1 | **Decided 2026-12-13:** product `zaphod`, CLI `zaphod`, URL scheme `zaphod://`, bundle id `org.sibeling.app.zaphod`, MacPorts port `zaphod` (not found in MacPorts). Product name, CLI and scheme were originally open (the MacPorts name `zed` is taken by an unrelated textproc port). | WS7 identity patch, port. Everything else uses `<product>`. |
 | O2 | **Decided 2026-12-13: none.** Which extension registries ship enabled by default (none / upstream live API / our mirror)? | WS5 defaults only. |
 | O3 | **Decided 2026-12-13: macOS arm64, Linux x86_64 and Linux aarch64** (musl; no macOS x86_64). Remote hosts in use: Linux containers (docker/podman), academic clusters and workstations, personal macOS nodes. Remote host OS/arch matrix to bundle: macOS arm64+x86_64 only, or also Linux x86_64/aarch64 (cross-built)? | WS6 packaging scope. |
-| O4 | Which planned features are upstream-bound vs local-only | per-feature base branch. |
+| O4 | **Decided 2026-12-13:** all features stay local for now. Deliberate departures from Zed's model are not shaped for upstream acceptance. Work that is likely upstreamable (bug fixes, generally applicable improvements) gets its own issue labelled `upstream-candidate` (e.g. #15). | per-feature base branch. |
+| O5 | **Decided 2026-12-13:** release channel `stable` for `target/macports`. | WS7. |
+| O6 | **Open, tracked in #17:** repo name/visibility and CI policy. Actions stays off meanwhile. Free CI on public repos (pro-academic account: no cost, but limits); a rename may be wanted out of politeness if divergence grows. | WS0. |
+| T-3 | **Decided 2026-12-13:** the minidump endpoint is not started and cannot be started; code stays in place (#14, WS11). | WS11. |
+
+Also decided 2026-12-13: batch all work into the next tag/repin (#18); MacPorts port uses MacPorts dependencies but a canonical system-dependency build must keep working, Debian packaging later (#16); remote-server start verifies the server is current or newer and upgrades if older (#15); remote service tests wait for Linux/macOS VMs.
 
 ## 4. Workstreams
 
@@ -57,6 +62,9 @@ Each workstream is one GitHub issue (`eejd/rs-zed`; epic #1, decisions #13) and 
 | WS6 (#9) | Bundled `remote_server`, no network download, version handshake | `feat/remote-server-bundled` | L | WS1 | medium |
 | WS7 (#10) | Identity and packaging: target branches, MacPorts port, vendor tarball, update-explanation | `target/dev`, `target/macports` | L | O1, WS1-6 | medium |
 | WS8 (#11) | AI local-first: default model fallback, cloud-provider hiding, upsell removal, BYO/local provider verification | `fork/ai-local-first` | L | WS1 | medium |
+| WS11 (#14) | Crash-report upload unstartable | `fork/no-minidump` | L | WS1 | low |
+| WS12 (#15) | Remote server freshness check/upgrade | `feat/remote-server-freshness` | U-candidate | WS6 | low |
+| WS13 (#16) | System-deps canonical build; deb/apt later | `fork/meta`, ports | L | WS7 | medium |
 | WS9 (#12) | Science/data-analysis feature epic (scoping only here) | `feat/*` | per feature | WS7 | n/a |
 
 Critical path: WS0 -> WS1 -> (WS3, WS4->WS5, WS6, WS8 in parallel) -> WS7. WS2 and WS9 are off the critical path.
