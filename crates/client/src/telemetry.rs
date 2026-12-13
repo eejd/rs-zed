@@ -92,17 +92,26 @@ static ZED_CLIENT_CHECKSUM_SEED: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| {
         })
 });
 
+/// Fork policy: minidump capture and upload are permanently disabled in Zaphod.
+/// The implementation stays in the source tree, but no build-time or runtime
+/// setting can re-enable it.
+pub const MINIDUMP_REPORTING_ENABLED: bool = false;
+
 pub static MINIDUMP_ENDPOINT: LazyLock<Option<String>> = LazyLock::new(|| {
+    if !MINIDUMP_REPORTING_ENABLED {
+        return None;
+    }
     option_env!("ZED_MINIDUMP_ENDPOINT")
         .map(str::to_string)
         .or_else(|| env::var("ZED_MINIDUMP_ENDPOINT").ok())
 });
 
 pub fn should_install_crash_handler(channel: ReleaseChannel) -> bool {
-    matches!(
-        env::var("ZED_GENERATE_MINIDUMPS").as_deref(),
-        Ok("true" | "1")
-    ) || (channel != ReleaseChannel::Dev && MINIDUMP_ENDPOINT.is_some())
+    MINIDUMP_REPORTING_ENABLED
+        && (matches!(
+            env::var("ZED_GENERATE_MINIDUMPS").as_deref(),
+            Ok("true" | "1")
+        ) || (channel != ReleaseChannel::Dev && MINIDUMP_ENDPOINT.is_some()))
 }
 
 static DOTNET_PROJECT_FILES_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -744,6 +753,22 @@ mod tests {
     use telemetry_events::FlexibleEvent;
     use util::rel_path::RelPath;
     use worktree::{PathChange, ProjectEntryId, WorktreeId};
+
+    #[test]
+    fn minidumps_are_disabled_for_every_release_channel() {
+        assert!(MINIDUMP_ENDPOINT.is_none());
+        for channel in [
+            ReleaseChannel::Dev,
+            ReleaseChannel::Nightly,
+            ReleaseChannel::Preview,
+            ReleaseChannel::Stable,
+        ] {
+            assert!(
+                !should_install_crash_handler(channel),
+                "crash handler must not be installed on {channel:?}"
+            );
+        }
+    }
 
     #[gpui::test]
     async fn test_telemetry_flush_on_max_queue_size(

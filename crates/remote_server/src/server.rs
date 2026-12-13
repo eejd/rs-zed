@@ -461,6 +461,11 @@ fn handle_crash_files_requests(project: &Entity<HeadlessProject>, client: &AnyPr
     client.add_request_handler(
         project.downgrade(),
         |_, _: TypedEnvelope<proto::GetCrashFiles>, _cx| async move {
+            if !client::telemetry::MINIDUMP_REPORTING_ENABLED {
+                return Ok(proto::GetCrashFilesResponse {
+                    crashes: Vec::new(),
+                });
+            }
             let mut legacy_panics = Vec::new();
             let mut crashes = Vec::new();
             let mut children = smol::fs::read_dir(paths::logs_dir()).await?;

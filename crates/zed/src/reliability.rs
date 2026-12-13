@@ -48,7 +48,7 @@ pub fn init(client: Arc<Client>, workspace_store: Entity<WorkspaceStore>, cx: &m
     })
     .detach();
 
-    if client.telemetry().diagnostics_enabled() {
+    if MINIDUMP_ENDPOINT.is_some() && client.telemetry().diagnostics_enabled() {
         let client = client.clone();
         cx.background_spawn(async move {
             upload_previous_minidumps(client).await.warn_on_err();
@@ -58,6 +58,9 @@ pub fn init(client: Arc<Client>, workspace_store: Entity<WorkspaceStore>, cx: &m
 
     cx.observe_new(move |project: &mut Project, _, cx| {
         projects.borrow_mut().push(cx.weak_entity());
+        let Some(endpoint) = MINIDUMP_ENDPOINT.as_deref() else {
+            return;
+        };
         let client = client.clone();
 
         let Some(remote_client) = project.remote_client() else {
@@ -73,9 +76,6 @@ pub fn init(client: Arc<Client>, workspace_store: Entity<WorkspaceStore>, cx: &m
             cx.background_spawn(async move {
                 let GetCrashFilesResponse { crashes } = request.await?;
 
-                let Some(endpoint) = MINIDUMP_ENDPOINT.as_ref() else {
-                    return Ok(());
-                };
                 for CrashReport {
                     metadata,
                     minidump_contents,
