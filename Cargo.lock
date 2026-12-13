@@ -3124,6 +3124,7 @@ dependencies = [
  "smol",
  "telemetry",
  "telemetry_events",
+ "telemetry_otlp",
  "text",
  "thiserror 2.0.21",
  "time",
@@ -18586,6 +18587,14 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "telemetry_otlp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "telemetry_events",
 ]
 
 [[package]]

@@ -201,6 +201,7 @@ members = [
     "crates/tasks_ui",
     "crates/telemetry",
     "crates/telemetry_events",
+    "crates/telemetry_otlp",
     "crates/terminal",
     "crates/terminal_view",
     "crates/text",
@@ -462,6 +463,7 @@ task = { path = "crates/task" }
 tasks_ui = { path = "crates/tasks_ui" }
 telemetry = { path = "crates/telemetry" }
 telemetry_events = { path = "crates/telemetry_events" }
+telemetry_otlp = { path = "crates/telemetry_otlp" }
 terminal = { path = "crates/terminal" }
 terminal_view = { path = "crates/terminal_view" }
 text = { path = "crates/text" }

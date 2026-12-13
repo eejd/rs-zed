@@ -1752,12 +1752,20 @@
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
-    // Where telemetry events are sent when `metrics` is true: "zed" or "none".
+    // Where telemetry events are sent when `metrics` is true: "zed", "otlp" or "none".
     // With "none" events are only written to the local telemetry log.
     "sink": "zed",
     // With the "zed" sink, POST events to this URL instead of Zed's telemetry
     // endpoint. Must be https, or http on a loopback address.
     "endpoint": null,
+    // The "otlp" sink exports events as OTLP/HTTP JSON logs to an OpenTelemetry
+    // collector, for example "http://localhost:4318". Ids are left out unless
+    // `include_ids` is true.
+    "otlp": {
+      "endpoint": null,
+      "headers": {},
+      "include_ids": false,
+    },
   },
   // Whether to disable all AI features in Zed.
   //

@@ -553,6 +553,14 @@ impl settings::Settings for TelemetrySettings {
 pub struct TelemetrySinkSettings {
     pub sink: settings::TelemetrySink,
     pub endpoint: Option<String>,
+    pub otlp: TelemetryOtlpSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TelemetryOtlpSettings {
+    pub endpoint: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub include_ids: bool,
 }
 
 impl settings::Settings for TelemetrySinkSettings {
@@ -561,6 +569,20 @@ impl settings::Settings for TelemetrySinkSettings {
         Self {
             sink: telemetry.sink.unwrap_or_default(),
             endpoint: telemetry.endpoint.clone(),
+            otlp: telemetry
+                .otlp
+                .as_ref()
+                .map(|otlp| TelemetryOtlpSettings {
+                    endpoint: otlp.endpoint.clone(),
+                    headers: otlp
+                        .headers
+                        .iter()
+                        .flatten()
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect(),
+                    include_ids: otlp.include_ids.unwrap_or(false),
+                })
+                .unwrap_or_default(),
         }
     }
 }
